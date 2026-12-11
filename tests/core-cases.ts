@@ -42,7 +42,8 @@ export interface CoreContext {
 		readonly sum: (expr: CH.Expr<number>) => CH.Expr<number | null>
 		readonly min: (expr: CH.Expr<number>) => CH.Expr<number | null>
 		readonly max: (expr: CH.Expr<number>) => CH.Expr<number | null>
-		readonly coalesce: (expr: CH.Expr<string | null>, fallback: CH.Expr<string>) => CH.Expr<string>
+		readonly avg: (expr: CH.Expr<number>) => CH.Expr<number | null>
+		readonly coalesce: <A>(expr: CH.Expr<A | null>, fallback: CH.Expr<A>) => CH.Expr<A>
 	}
 	readonly compile: (query: CH.CHQuery<any, any, any>, params?: Record<string, unknown>) => CH.CompiledQuery<any>
 	readonly compileUnion: (union: CH.CHUnionQuery<any>, params?: Record<string, unknown>) => CH.CompiledQuery<any>
@@ -168,7 +169,8 @@ export const clickhouseContext: CoreContext = {
 		sum: (expr) => CH.sum(expr),
 		min: (expr) => CH.min(expr),
 		max: (expr) => CH.max(expr),
-		coalesce: (expr, fallback) => CH.coalesce(expr, fallback),
+		avg: (expr) => CH.avg(expr),
+		coalesce: (expr, fallback) => CH.coalesce(expr, fallback) as never,
 	},
 	compile: (query, params = {}) => CH.compileUnsafe(query, params),
 	compileUnion: (union, params = {}) => CH.compileUnionUnsafe(union, params),
@@ -198,6 +200,7 @@ export const postgresContext: CoreContext = {
 		sum: (expr) => PG.sum(expr),
 		min: (expr) => PG.min(expr),
 		max: (expr) => PG.max(expr),
+		avg: (expr) => PG.avg(expr),
 		coalesce: (expr, fallback) => PG.coalesce(expr, fallback),
 	},
 	compile: (query, params = {}) => PG.compileUnsafe(query, params),
@@ -226,6 +229,7 @@ const sqliteFn: CoreContext["fn"] = {
 	sum: (expr) => SQLite.sum(expr),
 	min: (expr) => SQLite.min(expr),
 	max: (expr) => SQLite.max(expr),
+		avg: (expr) => SQLite.avg(expr),
 	coalesce: (expr, fallback) => SQLite.coalesce(expr, fallback),
 }
 
@@ -276,6 +280,7 @@ export const mysqlContext: CoreContext = {
 		sum: (expr) => MySQL.sum(expr),
 		min: (expr) => MySQL.min(expr),
 		max: (expr) => MySQL.max(expr),
+		avg: (expr) => MySQL.avg(expr),
 		coalesce: (expr, fallback) => MySQL.coalesce(expr, fallback),
 	},
 	compile: (query, params = {}) => MySQL.compileUnsafe(query, params),

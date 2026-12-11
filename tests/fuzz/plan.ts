@@ -67,7 +67,9 @@ export type Cond =
 export type Agg =
 	| { readonly k: "count" }
 	| { readonly k: "countIf"; readonly c: Cond }
-	| { readonly k: "sum" | "min" | "max"; readonly e: Expr }
+	| { readonly k: "sum" | "min" | "max" | "avg"; readonly e: Expr }
+	/** `coalesce(agg, lit(v))`: the dashboard guard for an aggregate over no rows. */
+	| { readonly k: "orElse"; readonly agg: Agg & { readonly k: "sum" | "min" | "max" | "avg" }; readonly v: number }
 
 export interface RowsShape {
 	readonly k: "rows"
@@ -284,11 +286,15 @@ const cond = (joined: boolean, depth: number, options: GenOptions): Gen.Gen<Cond
 	)
 }
 
+const valueAgg = (joined: boolean, options: GenOptions) =>
+	Gen.struct({ k: Gen.element("sum", "min", "max", "avg"), e: expr("num", joined, 1, options) })
+
 const agg = (joined: boolean, options: GenOptions): Gen.Gen<Agg> =>
 	Gen.oneOf(
 		Gen.constant<Agg>({ k: "count" }),
 		Gen.map(cond(joined, 1, options), (c): Agg => ({ k: "countIf", c })),
-		Gen.struct({ k: Gen.element("sum", "min", "max"), e: expr("num", joined, 1, options) }),
+		valueAgg(joined, options),
+		Gen.struct({ k: Gen.constant("orElse"), agg: valueAgg(joined, options), v: smallInt }),
 	)
 
 const aliasesOf = (n: number, prefix: string) => Array.from({ length: n }, (_, i) => `${prefix}${i}`)

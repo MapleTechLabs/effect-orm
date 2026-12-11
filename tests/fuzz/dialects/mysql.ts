@@ -20,6 +20,8 @@ const semantics: Semantics = {
 	// NULL is MySQL's smallest value.
 	nulls: { asc: "first", desc: "last" },
 	emptyAggregate: "null",
+	// AVG of integers is a DECIMAL four places past them (div_precision_increment).
+	avgPlaces: 4,
 	// Under the binary collation the targets use (docs/mysql.md).
 	likeIgnoresCase: false,
 	unionDecimals: "evaluated",
