@@ -108,7 +108,7 @@ console.log(rows) // [{ name: "checkout", p95: 420, count: 3 }]
 The generated SQL is:
 
 ```sql
-SELECT events.Name AS name, quantile(0.95)(events.DurationMs) AS p95, count() AS count
+SELECT events.Name AS name, quantileOrNull(0.95)(events.DurationMs) AS p95, count() AS count
 FROM events
 WHERE events.DurationMs >= 100
 GROUP BY name

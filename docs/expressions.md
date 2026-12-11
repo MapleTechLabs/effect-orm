@@ -283,7 +283,7 @@ value per group:
 `quantile` is curried, taking the quantile first:
 
 ```ts
-CH.quantile(0.95)($.DurationMs) // quantile(0.95)(DurationMs)
+CH.quantile(0.95)($.DurationMs) // quantileOrNull(0.95)(DurationMs)
 ```
 
 So are the parametric funnel aggregates — the window / pattern is a parameter,
@@ -301,8 +301,10 @@ CH.sequenceMatch("(?1)(?t<3600)(?2)")($.Timestamp, $.Name.eq("view"), $.Name.eq(
 
 _(Backed by `docs/expressions.md > Conditional aggregation`.)_
 
-`avg`, `avgIf`, and `quantile` return `Expr<number | null>` because empty input produces NaN,
-which ClickHouse serializes as JSON null. Use the guards above when the empty result should be zero.
+`avg`, `avgIf`, and `quantile` return `Expr<number | null>`: over no rows they are SQL NULL. They are
+written with ClickHouse's `-OrNull` combinator (`avgOrNull`, `avgIfOrNull`, `quantileOrNull`), because the
+plain functions return `nan` there, which `ifNull` and `coalesce` pass through. So
+`CH.coalesce(CH.avg($.DurationMs), CH.lit(0))` is `0` over no rows, as it is in Postgres.
 
 ## Conditionals
 

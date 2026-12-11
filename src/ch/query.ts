@@ -744,6 +744,10 @@ export type RowCount<N extends number> = number extends N
 		? never
 		: N
 
+/** `query` without its ORDER BY and LIMIT: what `paginate` wraps before it seeks. */
+export const withoutOrdering = <Q extends { readonly _state: CHQueryState }>(query: Q): Q =>
+	makeQuery({ ...query._state, orderBySpecs: [], orderByFn: undefined, limitValue: undefined }) as unknown as Q
+
 function makeQuery<
 	Cols extends ColumnDefs,
 	Output extends Record<string, any>,

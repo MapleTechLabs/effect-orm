@@ -121,6 +121,40 @@ layer(Live, { excludeTestServices: true })("paginate on PGlite", (it) => {
 		}),
 	)
 
+	it.effect("a timestamptz key keeps its microseconds: rows sharing a millisecond are neither skipped nor repeated", () =>
+		Effect.gen(function* () {
+			const Ticks = PG.table("ticks", { columns: { id: PG.int4, at: PG.timestamptz }, primaryKey: ["id"] })
+			yield* Db.execute(Db.sql`CREATE TABLE IF NOT EXISTS ticks (id int4 PRIMARY KEY, at timestamptz NOT NULL)`)
+			// Four instants inside one millisecond, inserted out of order.
+			for (const [id, at] of [[1, "00.000300"], [2, "00.000100"], [3, "00.000400"], [4, "00.000200"]] as const) {
+				yield* Db.execute(Db.sql`INSERT INTO ticks VALUES (${id}, ${`2026-01-01T00:00:${at}Z`}) ON CONFLICT DO NOTHING`)
+			}
+			const ids: Array<number> = []
+			let after: string | undefined
+			for (let pages = 0; pages < 6; pages++) {
+				const page = yield* Db.paginate(PG.from(Ticks).select("id", "at"), { orderBy: [["at", "asc"], ["id", "asc"]], limit: 1, after })
+				ids.push(...page.rows.map((row) => row.id))
+				if (Option.isNone(page.nextCursor)) break
+				after = page.nextCursor.value
+			}
+			expect(ids).toEqual([2, 4, 1, 3])
+			expect(statements.at(-1)).toContain(`("ticks"."at")::text AS "__paginate_key_0"`)
+		}),
+	)
+
+	it.effect("a window column sees every row: a running count continues across pages", () =>
+		Effect.gen(function* () {
+			yield* seed
+			const running = PG.from(Posts)
+				.select(($) => ({ id: $.id, n: PG.over(PG.count(), PG.windowSpec({ orderBy: [[$.id, "asc"]] })) }))
+				.where(($) => [$.org.eq(PG.param.string("org"))])
+			const first = yield* Db.paginate(running, { orderBy: [["id", "asc"]], limit: 3 }, { org: "a" })
+			const second = yield* Db.paginate(running, { orderBy: [["id", "asc"]], limit: 3, after: Option.getOrThrow(first.nextCursor) }, { org: "a" })
+			expect(second.rows).toEqual([{ id: 4, n: 4 }, { id: 5, n: 5 }, { id: 6, n: 6 }])
+			expect(statements.at(-1)).toMatch(/FROM \(\s*SELECT[\s\S]*\) AS "paginated"/)
+		}),
+	)
+
 	it.effect("a cursor that is not one paginate wrote fails with InvalidCursor", () =>
 		Effect.gen(function* () {
 			yield* seed

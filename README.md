@@ -100,7 +100,7 @@ const compiled = CH.compileUnsafe(query, {
 	startTime: "2026-01-01 00:00:00",
 })
 
-compiled.sql // -> SELECT events.Name AS name, quantile(0.95)(events.DurationMs) AS p95, ...
+compiled.sql // -> SELECT events.Name AS name, quantileOrNull(0.95)(events.DurationMs) AS p95, ...
 ```
 
 The same query against Postgres imports only `PG`. Params become `$1`, `$2`, and the functions

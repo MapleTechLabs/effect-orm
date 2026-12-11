@@ -180,7 +180,38 @@ export const pinned: Record<string, ReadonlyArray<unknown>> = {
 				having: [{ agg: { k: "sum", e: { k: "arith", op: "mod", l: { k: "col", col: "Id" }, r: { k: "col", col: "Id" } } }, op: "eq", v: 0 }],
 			},
 		},
+	}, {
+		// ClickHouse avg() over no rows is nan, which coalesce passed through: `coalesce(avg(Id), 5)` failed to decode.
+		fixture: { orders: [], customers: [] },
+		plan: {
+			orgId: "org_1", join: undefined, where: [], wrap: false, crossTenant: false,
+			shape: { k: "agg", keys: [], aggs: [["a0", { k: "orElse", agg: { k: "avg", e: { k: "col", col: "Id" } }, v: 5 }]], having: [], orderBy: [] },
+		},
 	}],
+
+	// paginate: a window column restarted on page 2, because the seek ran before the window.
+	"pages match the query": [{
+		fixture: {
+			orders: [1, 2].map((Id) => ({ OrgId: "org_1", Id, Customer: "acme", Amount: 0, Status: "paid", Note: null, Created: Date.UTC(2026, 0, 1) })),
+			customers: [],
+		},
+		orderBy: [["id", "asc"]],
+		limit: 1,
+		window: true,
+		tenant: false,
+	}, {
+		// Postgres: a cursor (amount 5, id 5) bound one param twice in `(amount, id) > ($1, $1)`, int8 against int4.
+		fixture: {
+			orders: [4, 5, 6].map((Id) => ({ OrgId: "org_1", Id, Customer: "acme", Amount: 5, Status: "paid", Note: null, Created: Date.UTC(2026, 0, 1) })),
+			customers: [],
+		},
+		orderBy: [["amount", "asc"], ["id", "asc"]],
+		limit: 1,
+		window: false,
+		tenant: false,
+	}],
+	// paginate: a cursor rounded to the millisecond repeated a row with microseconds forever (ascending).
+	"sub-millisecond keys": [{ instants: [{ ms: 0, below: 1000 }, { ms: 1, below: 0 }], at: "asc", id: "asc", limit: 1 }],
 
 	// Literals.
 	"clickhouse:Float64": [5e-324, -5e-324, 44812297868494010, 2.1722934738885276e269],

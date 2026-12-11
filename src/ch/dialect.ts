@@ -241,11 +241,23 @@ export interface Dialect<Functions extends string = string> extends Omit<SqlSynt
 	 * Absent: a lowercase type name is its own target.
 	 */
 	readonly castType?: (sqlType: string) => string | undefined
+	/**
+	 * The SQL that reads an expression's value as text with every digit the
+	 * database keeps, for a `paginate` cursor over a timestamp: a JS instant
+	 * holds milliseconds, and a cursor rounded to them skips or repeats the rows
+	 * that share its millisecond. The text is compared back against the
+	 * expression as a plain string literal, which the database reads as the
+	 * expression's own type. Absent: the decoded value is exact (every timestamp
+	 * type of the dialect stops at milliseconds).
+	 */
+	readonly keysetText?: (sql: string) => string
 }
 
 /** ClickHouse, with params written into the SQL as literals. The default. */
 export const clickhouseDialect: Dialect<"clickhouse"> = {
 	name: "clickhouse",
+	// DateTime64(9) has nanoseconds; toString writes them all, in the column's time zone.
+	keysetText: (sql) => `toString(${sql})`,
 	quoteIdent: quoteClickHouseIdent,
 	rawTableNames: true,
 	quoteString: quoteClickHouseString,

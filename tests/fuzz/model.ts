@@ -406,14 +406,29 @@ const evalAgg = (env: Env, rows: ReadonlyArray<Row>, agg: Agg, global: boolean):
 			return rows.length
 		case "countIf":
 			return rows.filter((row) => evalCond(env, row, agg.c) === true).length
+		case "orElse":
+			return evalAgg(env, rows, agg.agg, global) ?? agg.v
 		default: {
 			const values = rows.map((row) => evalExpr(env, row, agg.e)).filter((v): v is number => v !== null)
-			if (values.length === 0) return global && env.sem.emptyAggregate === "unmodelled" ? skip("aggregate over no rows") : null
-			if (agg.k === "sum" && env.sem.quotients === "internal" && hasDivision(agg.e)) skip("MySQL sums DECIMAL quotients at nine places, not the four each shows")
+			// avg over no rows is NULL everywhere: ClickHouse's own `nan` is not an answer (see avgOrNull).
+			if (values.length === 0) return agg.k !== "avg" && global && env.sem.emptyAggregate === "unmodelled" ? skip("aggregate over no rows") : null
+			if ((agg.k === "sum" || agg.k === "avg") && env.sem.quotients === "internal" && hasDivision(agg.e)) skip("MySQL sums DECIMAL quotients at nine places, not the four each shows")
 			if (agg.k === "sum") return values.reduce((a, b) => a + b, 0)
+			if (agg.k === "avg") return average(env.sem, values)
 			return agg.k === "min" ? Math.min(...values) : Math.max(...values)
 		}
 	}
+}
+
+/**
+ * The mean as the target shows it: a double, or (`Semantics.avgPlaces`) a DECIMAL
+ * rounded half away from zero to that many places, which MySQL's AVG of integers is.
+ */
+const average = (sem: Semantics, values: ReadonlyArray<number>): number => {
+	if (sem.avgPlaces === undefined) return values.reduce((a, b) => a + b, 0) / values.length
+	if (!values.every(Number.isInteger)) skip("a DECIMAL AVG of a non-integer")
+	const total = values.reduce((a, b) => a + BigInt(b), 0n)
+	return decimalNumber({ units: (total * pow10(sem.avgPlaces + 1)) / BigInt(values.length), frac: sem.avgPlaces + 1, scale: sem.avgPlaces })
 }
 
 export interface ModelResult {

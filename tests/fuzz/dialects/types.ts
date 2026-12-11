@@ -66,6 +66,11 @@ export interface Semantics {
 	readonly nulls: { readonly asc: "first" | "last"; readonly desc: "first" | "last" }
 	/** sum/min/max over no rows in a global aggregate: NULL, or a default the model does not predict. */
 	readonly emptyAggregate: "null" | "unmodelled"
+	/**
+	 * AVG of integers as a DECIMAL shown to this many places (MySQL's `div_precision_increment`,
+	 * 4), rather than a double or an exact numeric. Absent: the mean itself.
+	 */
+	readonly avgPlaces?: number
 	/** Whether `LIKE` ignores ASCII case (SQLite does). */
 	readonly likeIgnoresCase: boolean
 	/**

@@ -61,7 +61,7 @@ const nameParams = (plan: Plan, prefix: string): { readonly names: Map<Operand, 
 				return cond(c.c)
 		}
 	}
-	const agg = (a: Agg) => (a.k === "countIf" ? cond(a.c) : a.k === "count" ? undefined : expr(a.e))
+	const agg = (a: Agg): void => (a.k === "countIf" ? cond(a.c) : a.k === "count" ? undefined : a.k === "orElse" ? agg(a.agg) : expr(a.e))
 	plan.where.forEach(cond)
 	if (plan.shape.k === "rows") plan.shape.select.forEach(([, e]) => expr(e))
 	else {
@@ -146,7 +146,10 @@ export const buildPlan = (dialect: FuzzDialect, ctx: CoreContext, plan: Plan, pr
 			case "sum":
 			case "min":
 			case "max":
+			case "avg":
 				return ctx.fn[a.k](expr($, a.e))
+			case "orElse":
+				return ctx.fn.coalesce(agg($, a.agg), lit(a.v as never))
 		}
 	}
 

@@ -253,20 +253,29 @@ cannot check this: rows that tie on the whole key can be skipped at a page bound
 
 With one direction the seek is a row comparison, `("createdAt", "id") < ($2, $3)`, which
 Postgres and SQLite (D1 too) serve from an index on `(createdAt, id)` and ClickHouse compares
-as a tuple. With mixed directions it is `a >= x AND (a > x OR (a = x AND b < y))`.
+as a tuple. With mixed directions it is `a >= x AND (a > x OR (a = x AND b < y))`, and so it is
+when two of the cursor's values are equal: they bind one shared param, which Postgres cannot type
+inside a row comparison of an `int8` and an `int4` key.
 
 A NULL key has no place in the seek, and dialects disagree on where NULLs sort: ascending,
 SQLite puts them first, Postgres and ClickHouse last. So a nullable key is a type error,
 and a defect at run time when the types were bypassed.
 
 The cursor is base64url text. It holds the sort key and the last row's key values, encoded
-through the key columns' schemas, so a `DateTime.Utc` key comes back as the same instant. It
+through the key columns' schemas. A timestamp key is the exception where the database keeps more
+than a JS instant can: ClickHouse's `DateTime64(6)`/`DateTime64(9)` and Postgres's `timestamptz`
+(microseconds). Rounded to the millisecond, the cursor would skip or repeat the rows that share
+its millisecond, so for those `paginate` also selects the key as the database's own text
+(`toString(x)`, `x::text`) and seeks from that. The rows it returns are unchanged. It
 is not encrypted or signed: do not put a value in the key that the reader must not see. A
 cursor that does not decode, or that was written for another `orderBy`, fails with
 `InvalidCursor`. It usually comes from a request, so answer it as a bad request.
 
 The query keeps its own `where`, so the tenant filter and params still apply. `paginate`
-replaces the query's `orderBy` and `limit`. A query with `offset`, `groupBy`, `having` or
+replaces the query's `orderBy` and `limit`. A query that selects a window function (`over(...)`)
+is paged as a subquery, `SELECT * FROM (query) AS paginated WHERE <seek>`: a seek in the query's
+own `WHERE` would run before the window, so a running total or a row number would restart on
+every page. A query with `offset`, `groupBy`, `having` or
 `distinctOn`, or a key that is not a selected alias, is a defect.
 
 `paginate` uses the `Database` in context; it is not a method on `DatabaseApi`. Its types are

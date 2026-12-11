@@ -21,7 +21,13 @@ const arraySchemaOf = <T>(expr: unknown) => {
 // Standard aggregates (defineFn one-liners)
 
 export const count = defineFn<[], number>("count", T.uint64)
-export const avg = defineFn<[Expr<number | null>], number | null>("avg", T.nullable(T.float64))
+// avg, avgIf and quantile render with -OrNull. Plain avg() over no rows is
+// `nan`, which `ifNull`/`coalesce` pass through, so `coalesce(avg(x), 0)` was
+// still `nan` (and sent as JSON null). With -OrNull no rows is SQL NULL, as it
+// is in Postgres, SQLite and MySQL, and a fallback replaces it.
+const avgOrNull = defineFn<[Expr<number | null>], number | null>("avgOrNull", T.nullable(T.float64))
+/** `avg(x)`, written `avgOrNull(x)`: NULL over no rows, not `nan`. */
+export const avg = avgOrNull
 // A finite Float64 input can overflow during accumulation; the resulting
 // infinity decodes as NaN (see `overflowResultSchema`).
 export const sum = <N extends number | null, Q = never>(expr: Expr<N, Q>): Expr<number | Extract<N, null>, Q | ClickHouseOnly> =>
@@ -34,7 +40,9 @@ export const sumIf = <N extends number | null, Q1 = never, Q2 = never>(
 	expr: Expr<N, Q1>,
 	condition: Condition<Q2>,
 ): Expr<number | Extract<N, null>, Q1 | Q2 | ClickHouseOnly> => compileTypedFnCall("sumIf", overflowResultSchema(expr), expr, condition)
-export const avgIf = defineFn<[Expr<number | null>, Condition], number | null>("avgIf", T.nullable(T.float64))
+const avgIfOrNull = defineFn<[Expr<number | null>, Condition], number | null>("avgIfOrNull", T.nullable(T.float64))
+/** `avgIf(x, cond)`, written `avgIfOrNull(x, cond)`: NULL when no row matches, not `nan`. */
+export const avgIf = avgIfOrNull
 export const maxIf = <N extends number | null, Q1 = never, Q2 = never>(
 	expr: Expr<N, Q1>,
 	condition: Condition<Q2>,
@@ -116,7 +124,7 @@ export const argMaxMerge = <T, Q = never>(expr: Expr<T, Q>): Expr<T, Q | ClickHo
 
 export function quantile(q: number) {
 	return <Q = never>(expr: Expr<number | null, Q>): Expr<number | null, Q | ClickHouseOnly> =>
-		makeExpr(lazy(() => `quantile(${q})(${compile(expr.toFragment())})`), T.nullable(T.float64).schema)
+		makeExpr(lazy(() => `quantileOrNull(${q})(${compile(expr.toFragment())})`), T.nullable(T.float64).schema)
 }
 
 /**

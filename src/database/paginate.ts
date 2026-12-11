@@ -10,12 +10,14 @@
 // instead of reading and dropping every earlier row, and a row inserted ahead
 // of the cursor does not shift later pages. See docs/database.md#pagination.
 
-import { Effect, Option, Schema } from "effect"
+import { DateTime, Effect, Option, Schema } from "effect"
 import { selectExprsOf, selectRecordOf, type CompiledQueryDecodeError } from "../ch/compile"
 import { QueryBuilderDefect, QueryBuilderError } from "../ch/errors"
-import { and, isExprLike, makeCond, operandOf, or, type Condition, type Expr, type ParamsSatisfied } from "../ch/expr"
-import type { CHQuery } from "../ch/query"
+import { and, isExprLike, makeCond, makeExpr, operandOf, or, type Condition, type Expr, type ParamsSatisfied } from "../ch/expr"
+import { encodeLiteral } from "../ch/literal"
+import { fromQuery, withoutOrdering, type CHQuery } from "../ch/query"
 import type { QueryParams } from "../ch/union"
+import { track } from "../sql/render-tracker"
 import { compile, known } from "../sql/sql-fragment"
 import { Database, type RowOf, type RunCheck } from "./database"
 import { InvalidCursor, type DatabaseError } from "./errors"
@@ -78,12 +80,39 @@ const cursorCodec = (sortKey: string, schemas: ReadonlyArray<Schema.Top>) =>
 	) as unknown as Schema.Codec<{ readonly k: string; readonly v: ReadonlyArray<unknown> }, string>
 
 const after = (expr: Expr<any, any>, direction: KeysetDirection, value: unknown): Condition =>
-	direction === "asc" ? expr.gt(value) : expr.lt(value)
+	direction === "asc" ? expr.gt(value as never) : expr.lt(value as never)
+
+/** A value compared as it is written: an exact key's text, read back by the database as the key's own type. */
+const textLiteral = (text: string): Expr<string> =>
+	makeExpr(known(() => encodeLiteral(Schema.String, text, "paginate: the cursor")), Schema.String)
+
+/**
+ * Whether a key is a timestamp, whose decoded instant can be coarser than what
+ * the database stores: `DateTime64(9)`'s nanoseconds and `timestamptz`'s
+ * microseconds do not survive a JS instant. Such a key's cursor holds the
+ * database's own text for it (`Dialect.keysetText`).
+ */
+const isTimestampKey = (expr: Expr<any, any>): boolean => {
+	const type = Schema.is(Schema.toType(expr.schema!))
+	const columnType = (expr as { readonly _columnType?: { readonly sql?: string } })._columnType?.sql ?? ""
+	return (!type("") && (type(DateTime.makeUnsafe(0)) || type(new Date(0)))) || /^(timestamp|DateTime64)/i.test(columnType)
+}
+
+/** Whether `exprs` render a window function, which a seek in WHERE would narrow to the rows after the cursor. */
+const hasWindow = (exprs: ReadonlyArray<unknown>): boolean => {
+	try {
+		return track(() => exprs.filter(isExprLike).forEach((expr) => compile(expr.toFragment())))[1].window
+	} catch {
+		// What cannot be rendered here cannot be inspected: wrapping is correct either way.
+		return true
+	}
+}
 
 /**
  * The rows after `values` in the order of `exprs`. With one direction it is a
  * row comparison, `(a, b) > (x, y)`, which both dialects compare in order and
- * Postgres serves from an index on `(a, b)`. With mixed directions it is
+ * Postgres serves from an index on `(a, b)`. With mixed directions, or two
+ * equal values (which share a bound param), it is
  * `a >= x AND (a > x OR (a = x AND b < y))`: the leading bound keeps the seek
  * on the index's first column.
  */
@@ -93,11 +122,16 @@ const seek = (
 	values: ReadonlyArray<unknown>,
 ): Condition => {
 	if (exprs.length === 1) return after(exprs[0]!, directions[0]!, values[0])
-	if (directions.every((direction) => direction === directions[0])) {
+	// Equal values bind one shared param, and Postgres cannot type `($1, $1)` against keys of
+	// different types (`int8`, `int4`): "inconsistent types deduced". The expanded form compares
+	// each key on its own, where a shared param is fine.
+	const plain = values.filter((value) => !isExprLike(value)).map((value) => JSON.stringify(value))
+	const distinct = new Set(plain).size === plain.length
+	if (distinct && directions.every((direction) => direction === directions[0])) {
 		return makeCond(
 			known(() => {
 				const left = exprs.map((expr) => compile(expr.toFragment())).join(", ")
-				const right = exprs.map((expr, i) => compile(operandOf(expr, values[i]))).join(", ")
+				const right = exprs.map((expr, i) => compile(isExprLike(values[i]) ? (values[i] as Expr<any, any>).toFragment() : operandOf(expr, values[i]))).join(", ")
 				return `(${left}) ${directions[0] === "asc" ? ">" : "<"} (${right})`
 			}),
 		)
@@ -115,6 +149,12 @@ const seek = (
  * The query keeps its own `where`; `paginate` adds the seek and replaces its
  * `orderBy` and `limit`. A query with `offset`, `groupBy`, `having` or
  * `distinctOn` is refused: a keyset seeks over rows, not over groups.
+ *
+ * A query that selects a window function is paged as a subquery, so the window
+ * still sees every row the query reads, not only those after the cursor. A
+ * timestamp key's cursor holds the database's text for it where the dialect
+ * keeps more than milliseconds, so rows that share the cursor's millisecond are
+ * neither skipped nor repeated.
  */
 export const paginate = <Q extends CHQuery<any, any, any, any>, const Given extends object = {}>(
 	query: Q & RunCheck<Q> & ParamsSatisfied<QueryParams<Q>, Given>,
@@ -141,7 +181,12 @@ export const paginate = <Q extends CHQuery<any, any, any, any>, const Given exte
 			})
 		}
 
-		const selected = selectExprsOf(query) ?? {}
+		const db = yield* Database
+		// A seek in WHERE runs before the window: page the query's whole result instead.
+		const base: CHQuery<any, any, any, any> = hasWindow(Object.values(selectExprsOf(query) ?? {}))
+			? fromQuery(withoutOrdering(query) as never, "paginated").select()
+			: query
+		const selected = selectExprsOf(base) ?? {}
 		const keys = orderBy.map(([key]) => key)
 		if (new Set(keys).size !== keys.length) return yield* defect("orderBy names a key twice")
 		const schemas: Array<Schema.Top> = []
@@ -157,6 +202,10 @@ export const paginate = <Q extends CHQuery<any, any, any, any>, const Given exte
 			}
 			schemas.push(expr.schema)
 		}
+		const keysetText = db.dialect.keysetText
+		const exact = keys.map((key) => keysetText !== undefined && isTimestampKey(selected[key] as Expr<any, any>))
+		const textAlias = (i: number) => `__paginate_key_${i}`
+		for (const [i, isExact] of exact.entries()) if (isExact) schemas[i] = Schema.String
 		const sortKey = orderBy.map(([key, direction]) => `${key} ${direction}`).join(",")
 		const codec = cursorCodec(sortKey, schemas)
 
@@ -168,20 +217,32 @@ export const paginate = <Q extends CHQuery<any, any, any, any>, const Given exte
 					)
 
 		const keyExprs = ($: any): ReadonlyArray<Expr<any, any>> => {
-			const record = selectRecordOf(state, $) ?? {}
+			const record = selectRecordOf(base._state, $) ?? {}
 			return keys.map((key) => record[key])
 		}
+		// Each exact key is also selected as text, under an alias the page does not return.
+		const keyed = exact.includes(true)
+			? base.select(($: any) => {
+					const record = selectRecordOf(base._state, $) ?? {}
+					const texts = keys.flatMap((key, i) =>
+						exact[i] ? [[textAlias(i), makeExpr(known(() => keysetText!(compile(record[key].toFragment()))), Schema.String)] as const] : [],
+					)
+					return { ...record, ...Object.fromEntries(texts) }
+				})
+			: base
 		const directions = orderBy.map(([, direction]) => direction)
-		const paged = query
-			.where(($) => [from === undefined ? undefined : seek(keyExprs($), directions, from.v)])
-			.orderBy(($) => keyExprs($).map((expr, i) => [expr, directions[i]!] as const))
+		const values = from === undefined ? undefined : from.v.map((value, i) => (exact[i] ? textLiteral(value as string) : value))
+		const paged = keyed
+			.where(($: any) => [values === undefined ? undefined : seek(keyExprs($), directions, values)])
+			.orderBy(($: any) => keyExprs($).map((expr, i) => [expr, directions[i]!] as const))
 			.limit(options.limit + 1)
 
-		const db = yield* Database
-		const rows = (yield* db.run(paged as never, params as never)) as ReadonlyArray<RowOf<Q>>
-		if (rows.length <= options.limit) return { rows, nextCursor: Option.none() }
-		const page = rows.slice(0, options.limit)
-		const last = page[page.length - 1] as Record<string, unknown>
-		const cursor = yield* Schema.encodeEffect(codec)({ k: sortKey, v: keys.map((key) => last[key]) }).pipe(Effect.orDie)
-		return { rows: page, nextCursor: Option.some(cursor) }
+		const fetched = (yield* db.run(paged as never, params as never)) as ReadonlyArray<Record<string, unknown>>
+		const strip = (row: Record<string, unknown>) =>
+			(exact.includes(true) ? Object.fromEntries(Object.entries(row).filter(([alias]) => !alias.startsWith("__paginate_key_"))) : row) as RowOf<Q>
+		if (fetched.length <= options.limit) return { rows: fetched.map(strip), nextCursor: Option.none() }
+		const page = fetched.slice(0, options.limit)
+		const last = page[page.length - 1]!
+		const cursor = yield* Schema.encodeEffect(codec)({ k: sortKey, v: keys.map((key, i) => last[exact[i] ? textAlias(i) : key]) }).pipe(Effect.orDie)
+		return { rows: page.map(strip), nextCursor: Option.some(cursor) }
 	})

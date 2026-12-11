@@ -97,6 +97,8 @@ const transactionModes = (settings: TransactionSettings): string | undefined => 
  */
 export const postgresDialect: Dialect<"postgres"> = {
 	name: "postgres",
+	// timestamptz keeps microseconds, and its text form carries the offset, so it is one instant.
+	keysetText: (sql) => `(${sql})::text`,
 	functions: "postgres",
 	quoteIdent,
 	quoteString,

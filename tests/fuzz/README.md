@@ -20,7 +20,8 @@ are (the migration fuzzer creates its databases as `root`, with the URL's passwo
 
 | File | Property | Oracle |
 | --- | --- | --- |
-| `queries.fuzz.test.ts` | random plans (comparisons, LIKE, `contains`/`startsWith`/`endsWith`, IN, BETWEEN, joins, aggregates, paging) and `unionAll`s, over both the core fixture and generated empty/duplicate/nullable/multi-tenant data, return the rows `model.ts` computes | a JS model of SQL, per target |
+| `queries.fuzz.test.ts` | random plans (comparisons, LIKE, `contains`/`startsWith`/`endsWith`, IN, BETWEEN, joins, aggregates including `avg` and `coalesce(aggregate, n)`, paging) and `unionAll`s, over both the core fixture and generated empty/duplicate/nullable/multi-tenant data, return the rows `model.ts` computes | a JS model of SQL, per target |
+| `paginate.fuzz.test.ts` | walking every `paginate` page (any non-NULL key ending in the unique id, sometimes with a window column) gives exactly the query's own rows in key order; timestamps that differ below the millisecond (`DateTime64(9)`, `timestamptz`) are neither skipped nor repeated | the same query, unpaged |
 | `writes.fuzz.test.ts` | random sequences of inserts (multi-row, defaulted cells, INSERT … SELECT, ON CONFLICT), updates and deletes, with RETURNING, leave a scratch table as the model says; unsupported writes are refused | a JS model of the table's rows |
 | `literals.fuzz.test.ts` | every column type's values survive as a literal and as a param | the database's own JSON parser |
 | `compile.fuzz.test.ts` | plans compile deterministically, with no leaked JS or misaligned placeholders; hostile values are refused with a typed error | invariants |
@@ -132,6 +133,18 @@ make the dialects agree, the difference is a bug: record it in
 `known-issues.ts` and fix it.
 
 ## Writing generators that find bugs
+
+- **Generate what dashboards write, including the empty case.** A grammar that
+  only has the aggregates `count`/`sum`/`min`/`max` never meets `avg` over no
+  rows, where ClickHouse's `nan` passed through `coalesce(avg(x), 0)`; that
+  missing shape is why the bug was found by review, not by the fuzzer. Add the
+  guard patterns people put around a function, not only the function.
+- **Test the helpers over the builder, not just the builder.** `paginate` adds
+  its own WHERE, ORDER BY and LIMIT, so the query suites never saw it. Its
+  property compares every page against the unpaged query, which caught a seek
+  that ran before a window and a cursor rounded to the millisecond.
+- **Generate below the precision the decoder keeps.** Every fixture time was a
+  whole millisecond, the one precision where a rounded cursor is still exact.
 
 - **Derive values from the fixture.** A random string almost never equals a
   fixture value, so `eq` and `LIKE` over random strings test only the empty
