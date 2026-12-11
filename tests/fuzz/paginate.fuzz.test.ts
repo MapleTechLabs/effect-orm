@@ -54,7 +54,7 @@ const databaseFor = (dialect: FuzzDialect, target: FuzzTarget, sent: Array<strin
 				const compiled = yield* Effect.orDie(dialect.module.compile(query, params))
 				sent.push(compiled.sql)
 				const outcome = yield* Effect.promise(() => target.run(compiled))
-				if (outcome._tag !== "Rows") return yield* Effect.die(new FuzzFailure(`a page failed: ${outcome._tag}`, { sql: compiled.sql, outcome }))
+				if (outcome._tag !== "Rows") return yield* Effect.die(new FuzzFailure(`a page failed: ${outcome._tag}: ${outcome.message}`, { sql: compiled.sql, parameters: compiled.parameters, outcome }))
 				return outcome.rows
 			}),
 	}) as never

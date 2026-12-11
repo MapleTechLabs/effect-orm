@@ -111,7 +111,8 @@ const hasWindow = (exprs: ReadonlyArray<unknown>): boolean => {
 /**
  * The rows after `values` in the order of `exprs`. With one direction it is a
  * row comparison, `(a, b) > (x, y)`, which both dialects compare in order and
- * Postgres serves from an index on `(a, b)`. With mixed directions it is
+ * Postgres serves from an index on `(a, b)`. With mixed directions, or two
+ * equal values (which share a bound param), it is
  * `a >= x AND (a > x OR (a = x AND b < y))`: the leading bound keeps the seek
  * on the index's first column.
  */
@@ -121,7 +122,12 @@ const seek = (
 	values: ReadonlyArray<unknown>,
 ): Condition => {
 	if (exprs.length === 1) return after(exprs[0]!, directions[0]!, values[0])
-	if (directions.every((direction) => direction === directions[0])) {
+	// Equal values bind one shared param, and Postgres cannot type `($1, $1)` against keys of
+	// different types (`int8`, `int4`): "inconsistent types deduced". The expanded form compares
+	// each key on its own, where a shared param is fine.
+	const plain = values.filter((value) => !isExprLike(value)).map((value) => JSON.stringify(value))
+	const distinct = new Set(plain).size === plain.length
+	if (distinct && directions.every((direction) => direction === directions[0])) {
 		return makeCond(
 			known(() => {
 				const left = exprs.map((expr) => compile(expr.toFragment())).join(", ")

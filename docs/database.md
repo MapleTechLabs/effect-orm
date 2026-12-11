@@ -253,7 +253,9 @@ cannot check this: rows that tie on the whole key can be skipped at a page bound
 
 With one direction the seek is a row comparison, `("createdAt", "id") < ($2, $3)`, which
 Postgres and SQLite (D1 too) serve from an index on `(createdAt, id)` and ClickHouse compares
-as a tuple. With mixed directions it is `a >= x AND (a > x OR (a = x AND b < y))`.
+as a tuple. With mixed directions it is `a >= x AND (a > x OR (a = x AND b < y))`, and so it is
+when two of the cursor's values are equal: they bind one shared param, which Postgres cannot type
+inside a row comparison of an `int8` and an `int4` key.
 
 A NULL key has no place in the seek, and dialects disagree on where NULLs sort: ascending,
 SQLite puts them first, Postgres and ClickHouse last. So a nullable key is a type error,

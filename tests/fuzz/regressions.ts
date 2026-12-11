@@ -199,6 +199,16 @@ export const pinned: Record<string, ReadonlyArray<unknown>> = {
 		limit: 1,
 		window: true,
 		tenant: false,
+	}, {
+		// Postgres: a cursor (amount 5, id 5) bound one param twice in `(amount, id) > ($1, $1)`, int8 against int4.
+		fixture: {
+			orders: [4, 5, 6].map((Id) => ({ OrgId: "org_1", Id, Customer: "acme", Amount: 5, Status: "paid", Note: null, Created: Date.UTC(2026, 0, 1) })),
+			customers: [],
+		},
+		orderBy: [["amount", "asc"], ["id", "asc"]],
+		limit: 1,
+		window: false,
+		tenant: false,
 	}],
 	// paginate: a cursor rounded to the millisecond repeated a row with microseconds forever (ascending).
 	"sub-millisecond keys": [{ instants: [{ ms: 0, below: 1000 }, { ms: 1, below: 0 }], at: "asc", id: "asc", limit: 1 }],
