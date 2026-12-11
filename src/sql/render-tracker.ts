@@ -23,6 +23,8 @@ import { fiberLocal } from "./fiber-local"
 export interface RenderTrack {
 	/** An aggregate function was rendered outside any window. */
 	aggregate: boolean
+	/** A window function (`… OVER (…)`) the builder wrote was rendered. */
+	window: boolean
 	/** Columns read outside any aggregate, window or opaque fragment, as
 	 *  `qualifier.name` (or `name`). */
 	readonly columns: Set<string>
@@ -41,7 +43,7 @@ const current = fiberLocal(
 
 /** Render `body` with a fresh track, returning both. */
 export function track<A>(body: () => A): [A, RenderTrack] {
-	const state: State = { track: { aggregate: false, columns: new Set() }, aggregateDepth: 0, hiddenDepth: 0 }
+	const state: State = { track: { aggregate: false, window: false, columns: new Set() }, aggregateDepth: 0, hiddenDepth: 0 }
 	return [current.with(state, body), state.track]
 }
 
@@ -67,6 +69,13 @@ export function inAggregate(render: () => string): string {
 	} finally {
 		state.aggregateDepth--
 	}
+}
+
+/** Render a window function: it marks the clause, and nothing inside it is counted. */
+export function inWindow(render: () => string): string {
+	const state = current.get()
+	if (state !== undefined) state.track.window = true
+	return hidden(render)
 }
 
 /** Render a window (`… OVER (…)`) or SQL the builder did not write: nothing inside is counted. */

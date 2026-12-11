@@ -76,7 +76,7 @@ describe("README.md", () => {
 		const compiled = compileCHUnsafe(query, { orgId: "org_123", startTime: "2026-01-01 00:00:00" })
 
 		expect(oneLine(compiled.sql)).toBe(
-			"SELECT events.Name AS name, quantile(0.95)(events.DurationMs) AS p95, count() AS count " +
+			"SELECT events.Name AS name, quantileOrNull(0.95)(events.DurationMs) AS p95, count() AS count " +
 				"FROM events WHERE events.OrgId = 'org_123' AND events.Timestamp >= '2026-01-01 00:00:00' " +
 				"AND events.Name LIKE 'checkout%' GROUP BY name ORDER BY count DESC LIMIT 50",
 		)
@@ -141,7 +141,7 @@ describe("docs/getting-started.md", () => {
 		})
 
 		expect(oneLine(compiled.sql)).toBe(
-			"SELECT events.Name AS name, quantile(0.95)(events.DurationMs) AS p95, count() AS count " +
+			"SELECT events.Name AS name, quantileOrNull(0.95)(events.DurationMs) AS p95, count() AS count " +
 				"FROM events WHERE events.OrgId = 'org_123' AND events.Timestamp >= '2026-01-01 00:00:00' " +
 				"GROUP BY name ORDER BY count DESC LIMIT 50",
 		)

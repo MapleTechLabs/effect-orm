@@ -218,6 +218,10 @@ describe("publishing regressions", () => {
 				tinyDivisor: null,
 			}
 			expect(yield* compiled.decodeRows([row])).toEqual([row])
+			// -OrNull: no rows is SQL NULL, which ifNull/coalesce replace; plain avg() is nan, which they pass through.
+			expect(compiled.sql).toContain("avgOrNull(1) AS average")
+			expect(compiled.sql).toContain("avgIfOrNull(1, 1 = 0) AS conditional")
+			expect(compiled.sql).toContain("quantileOrNull(0.95)(1) AS percentile")
 			// A non-zero literal divisor keeps the codec strict: nan cannot arrive here.
 			const exit = yield* Effect.exit(compiled.decodeRows([{ ...row, literalDivisor: null }]))
 			expect(Exit.isFailure(exit)).toBe(true)

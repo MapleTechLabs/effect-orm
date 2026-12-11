@@ -454,7 +454,8 @@ _(both curried; `WindowFunnelMode` is the mode union)_.
 `if_(cond, then, else)`, `multiIf([[cond, value], …], fallback)`, `coalesce(...exprs)`,
 `ifNull(expr, fallback)`, `nullIf(expr, value)`, `ifNotFinite(expr, fallback)` (`expr` unless it
 is `nan`/`inf` — the SQL-side guard for division; preserves SQL NULL). `nullIf` returns
-`Expr<T | null>`. `avg`, `avgIf`, and `quantile` return `Expr<number | null>` for empty input.
+`Expr<T | null>`. `avg`, `avgIf`, and `quantile` return `Expr<number | null>`: SQL NULL over no
+rows (they render as `avgOrNull`, `avgIfOrNull` and `quantileOrNull`), so `ifNull` replaces it.
 
 #### Array
 

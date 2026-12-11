@@ -15,7 +15,7 @@
 import { fail } from "../failure"
 import type { Schema } from "effect"
 import { compile, known, type SqlFragment } from "../../sql/sql-fragment"
-import { hidden, inAggregate } from "../../sql/render-tracker"
+import { inAggregate, inWindow } from "../../sql/render-tracker"
 import { activeDialect } from "../dialect"
 import { QueryBuilderDefect } from "../errors"
 import { type Condition, type DialectEntry, type Expr, makeCond, makeExpr, makeUntypedExpr, type ParamsIn, toFragment } from "../expr"
@@ -56,7 +56,7 @@ const assertSet = (set: FunctionSet | "portable", name: string | undefined): voi
 /** Built-in functions of one set and kind. `portable` renders for every dialect. */
 export function builtins<const Set extends FunctionSet | "portable">(set: Set, kind: BuiltinKind) {
 	const wrap =
-		kind === "aggregate" ? inAggregate : kind === "window" ? hidden : (render: () => string): string => render()
+		kind === "aggregate" ? inAggregate : kind === "window" ? inWindow : (render: () => string): string => render()
 
 	/** A built-in function's SQL, rendered lazily. */
 	const lazy = (render: () => string, name?: string): SqlFragment =>

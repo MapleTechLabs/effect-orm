@@ -80,7 +80,7 @@ export const compiled = CH.compileUnsafe(
 		.groupBy("by service")
 		.orderBy(["p-95", "desc"]),
 )
-// SELECT events.Name AS `by service`, quantile(0.95)(events.DurationMs) AS `p-95`, count() AS `null`
+// SELECT events.Name AS `by service`, quantileOrNull(0.95)(events.DurationMs) AS `p-95`, count() AS `null`
 // FROM events GROUP BY `by service` ORDER BY `p-95` DESC
 ```
 

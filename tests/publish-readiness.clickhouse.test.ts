@@ -31,6 +31,19 @@ it.layer(FetchHttpClient.layer)("publishing regressions against ClickHouse", (it
 			}),
 		)
 
+		it.effect("a fallback replaces avg, avgIf and quantile over no rows", () =>
+			Effect.gen(function* () {
+				const None = CH.table("numbers(0)", { external: true, columns: { number: CH.uint64 } })
+				const compiled = CH.compileUnsafe(CH.from(None).select(($) => ({
+					average: CH.coalesce(CH.avg($.number), CH.lit(0)),
+					conditional: CH.ifNull(CH.avgIf($.number, $.number.gt(1)), CH.lit(0)),
+					percentile: CH.coalesce(CH.quantile(0.95)($.number), CH.lit(0)),
+					bare: CH.avg($.number),
+				})), {})
+				expect((yield* execute(compiled)).rows).toEqual([{ average: 0, conditional: 0, percentile: 0, bare: null }])
+			}),
+		)
+
 		it.effect("decodes arrays with nullable elements in either order", () =>
 			Effect.gen(function* () {
 				const compiled = CH.compileUnsafe(CH.from(One).select(() => ({
