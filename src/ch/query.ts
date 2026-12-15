@@ -373,8 +373,18 @@ export interface CHQuery<
 	): CHQuery<Cols, InferOutput<S>, Joins, Route, Params | BindSources<ParamsIn<S[keyof S]>, OwnSources<Source, Joins>>, Source>
 
 	/**
-	 * Filter rows: conditions AND-joined, an `undefined` one skipped. Calling it
-	 * again adds conditions, ANDed with the earlier ones.
+	 * Filter rows. The conditions in the returned array are joined with AND,
+	 * never OR; an `undefined` one (such as a `CH.when` whose value is unset) is
+	 * skipped. Calling it again adds conditions, ANDed with the earlier ones.
+	 * For OR, put a `CH.or(...)` in the array:
+	 *
+	 * ```ts
+	 * .where(($) => [
+	 *   $.OrgId.eq(CH.param.string("orgId")),
+	 *   CH.or($.Name.like("checkout%"), $.Name.like("cart%")),
+	 * ])
+	 * // WHERE OrgId = {orgId:String} AND (Name LIKE 'checkout%' OR Name LIKE 'cart%')
+	 * ```
 	 *
 	 * A condition that proves a column not NULL (`$.planName.isNotNull()`,
 	 * `$.o.Status.eq(…)`, alone or under `and`), of the FROM source or a join,
