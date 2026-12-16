@@ -515,7 +515,7 @@ export const dialectCases: readonly DialectCase[] = [
 			),
 		expected: [{ n: 2 }],
 	},
-	...(["innerJoin", "leftJoin", "crossJoin"] as const).map(
+	...(["innerJoin", "leftJoin", "leftAnyJoin", "crossJoin"] as const).map(
 		(method): DialectCase => ({
 			id: `direct-${method}`,
 			covers: [`query:${method}`],
@@ -530,6 +530,8 @@ export const dialectCases: readonly DialectCase[] = [
 					name: $.b.name,
 				})
 				if (method === "crossJoin") return CH.compileUnsafe(base.crossJoin(b, "b").select(select), {})
+				if (method === "leftAnyJoin")
+					return CH.compileUnsafe(base.leftAnyJoin(b, "b", (a, b) => a.id.eq(b.id)).select(select), {})
 				if (method === "leftJoin")
 					return CH.compileUnsafe(base.leftJoin(b, "b", (a, b) => a.id.eq(b.id)).select(select), {})
 				return CH.compileUnsafe(base.innerJoin(b, "b", (a, b) => a.id.eq(b.id)).select(select), {})
@@ -537,7 +539,7 @@ export const dialectCases: readonly DialectCase[] = [
 			expected: [{ id: 1, name: "match" }],
 		}),
 	),
-	...(["innerJoinQuery", "leftJoinQuery", "crossJoinQuery"] as const).map(
+	...(["innerJoinQuery", "leftJoinQuery", "leftAnyJoinQuery", "crossJoinQuery"] as const).map(
 		(method): DialectCase => ({
 			id: `derived-${method}`,
 			covers: [`query:${method}`],
@@ -552,6 +554,11 @@ export const dialectCases: readonly DialectCase[] = [
 				})
 				if (method === "crossJoinQuery")
 					return CH.compileUnsafe(base.crossJoinQuery(nullableUnion, "b").select(select), {})
+				if (method === "leftAnyJoinQuery")
+					return CH.compileUnsafe(
+						base.leftAnyJoinQuery(nullableUnion, "b", (a, b) => a.id.eq(b.id)).select(select),
+						{},
+					)
 				if (method === "leftJoinQuery")
 					return CH.compileUnsafe(
 						base.leftJoinQuery(nullableUnion, "b", (a, b) => a.id.eq(b.id)).select(select),
@@ -562,7 +569,7 @@ export const dialectCases: readonly DialectCase[] = [
 					{},
 				)
 			},
-			expected: [
+			expected: method === "leftAnyJoinQuery" ? [{ id: 1, name: null }] : [
 				{ id: 1, name: null },
 				{ id: 1, name: null },
 			],

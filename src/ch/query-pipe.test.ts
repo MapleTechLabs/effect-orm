@@ -211,3 +211,27 @@ describe("the remaining methods, on every dialect", () => {
 		)
 	})
 })
+
+describe("ClickHouse LEFT ANY JOIN", () => {
+	it("keeps LEFT tenant scope and supports both pipe forms", () => {
+		const base = CH.from(Users, "u")
+		const on = (u: any, o: any) => u.OrgId.eq(o.OrgId).and(o.OrgId.eq("a"))
+		const joined = base.leftAnyJoin(Orders, "o", on).select("Id")
+		expect(CH.compileUnsafe(joined, {}).tenantScope).toBe("cross-tenant")
+		expect(CH.compileUnsafe(joined.where(($) => [$.OrgId.eq("a")]), {}).tenantScope).toBe("single-tenant")
+		expect(sqlOf(joined)).toContain("LEFT ANY JOIN orders AS o")
+		expect(sqlOf(base.pipe(CH.Query.leftAnyJoin(Orders, "o", on)).select("Id"))).toBe(sqlOf(joined))
+		expect(sqlOf(CH.Query.leftAnyJoin(base, Orders, "o", on).select("Id"))).toBe(sqlOf(joined))
+		expect(() => PG.compileUnsafe(joined as any, {} as any)).toThrow(/LEFT ANY JOIN/)
+	})
+
+	it("renders one native join for a derived lookup", () => {
+		const orders = CH.from(Orders).select("UserId", "Amount")
+		const base = CH.from(Users, "u")
+		const on = (u: any, o: any) => u.Id.eq(o.UserId)
+		const joined = base.leftAnyJoinQuery(orders, "o", on).select("Id")
+		expect(sqlOf(joined)).toContain("LEFT ANY JOIN (SELECT")
+		expect(sqlOf(base.pipe(CH.Query.leftAnyJoinQuery(orders, "o", on)).select("Id"))).toBe(sqlOf(joined))
+		expect(sqlOf(CH.Query.leftAnyJoinQuery(base, orders, "o", on).select("Id"))).toBe(sqlOf(joined))
+	})
+})

@@ -25,6 +25,13 @@ Filtering only `e.OrgId` does not constrain an independently joined tenant table
 
 Available: `innerJoin`, `leftJoin`, `crossJoin` (which takes no ON callback).
 
+ClickHouse also supports `leftAnyJoin(table, alias, on)` and
+`leftAnyJoinQuery(query, alias, on)`, including their `Query` pipe forms.
+They emit `LEFT ANY JOIN` and preserve each left row at most once even if
+multiple right rows match. The right columns are nullable just as with
+`leftJoin`. When several rows match, ClickHouse chooses a match without
+guaranteeing which one. Use an ordered reduction first if the choice matters.
+
 The ON callback's first argument is the FROM source's columns, and the sources joined before
 this one under their aliases: after `.innerJoin(Services, "s", …)`, a later join's ON can read
 `main.s.Team`.

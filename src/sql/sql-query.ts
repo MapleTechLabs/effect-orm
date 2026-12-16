@@ -4,7 +4,7 @@ import { compile } from "./sql-fragment"
 // Query structure
 
 interface SqlJoin {
-	readonly type: "INNER" | "LEFT" | "CROSS"
+	readonly type: "INNER" | "LEFT" | "LEFT ANY" | "CROSS"
 	readonly table: string
 	readonly alias: string
 	readonly on?: string

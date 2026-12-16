@@ -12,7 +12,7 @@
 // it, so `$` in a callback is typed as in the fluent form.
 
 import { dual } from "effect/Function"
-import type { AllFacts, Condition, Expr, KnownFacts, ParamsIn } from "./expr"
+import type { ClauseEntry, AllFacts, Condition, Expr, KnownFacts, ParamsIn } from "./expr"
 import type { TenantScope } from "./compile"
 import type {
 	BindSources,
@@ -236,8 +236,7 @@ export const innerJoin: {
 	self.innerJoin(table, alias, on),
 )
 
-/** `query.leftJoin(table, alias, on)`: as `innerJoin`, with the joined columns nullable. */
-export const leftJoin: {
+type LeftJoin<Extra = never> = {
 	<
 		Cols extends ColumnDefs,
 		Joins extends Record<string, ColumnDefs>,
@@ -253,7 +252,7 @@ export const leftJoin: {
 		on: JoinOnCallback<Cols, JCols, OnParams, Source, Alias, Joins>,
 	): <Output extends Record<string, any>, Route extends string | undefined, Params>(
 		self: CHQuery<Cols, Output, Joins, Route, Params, Source>,
-	) => CHQuery<Cols, Output, Joins & { readonly [K in Alias]: NullableColumnDefs<JCols> }, Route, JoinParams<Params, OnParams, Source, Joins, Alias> | TableParams<TParams, Source, Joins, Alias>, Source>
+	) => CHQuery<Cols, Output, Joins & { readonly [K in Alias]: NullableColumnDefs<JCols> }, Route, Extra | JoinParams<Params, OnParams, Source, Joins, Alias> | TableParams<TParams, Source, Joins, Alias>, Source>
 	<
 		Cols extends ColumnDefs,
 		Output extends Record<string, any>,
@@ -271,9 +270,17 @@ export const leftJoin: {
 		table: Table<JName, JCols> | TableFunction<JName, JCols, TParams> | TableFunctionOf<Cols, Joins, Source, JName, JCols, TParams>,
 		alias: FreshAlias<Alias, Cols, Joins>,
 		on: JoinOnCallback<Cols, JCols, OnParams, Source, Alias, Joins>,
-	): CHQuery<Cols, Output, Joins & { readonly [K in Alias]: NullableColumnDefs<JCols> }, Route, JoinParams<Params, OnParams, Source, Joins, Alias> | TableParams<TParams, Source, Joins, Alias>, Source>
-} = dual(4, (self: CHQuery<any, any, any, any, any>, table: any, alias: any, on: any) =>
+	): CHQuery<Cols, Output, Joins & { readonly [K in Alias]: NullableColumnDefs<JCols> }, Route, Extra | JoinParams<Params, OnParams, Source, Joins, Alias> | TableParams<TParams, Source, Joins, Alias>, Source>
+}
+
+/** `query.leftJoin(table, alias, on)`: as `innerJoin`, with the joined columns nullable. */
+export const leftJoin: LeftJoin = dual(4, (self: CHQuery<any, any, any, any, any>, table: any, alias: any, on: any) =>
 	self.leftJoin(table, alias, on),
+)
+
+/** ClickHouse LEFT ANY JOIN, with the same nullable columns as leftJoin. */
+export const leftAnyJoin: LeftJoin<ClauseEntry<"LEFT ANY JOIN", "clickhouse">> = dual(4, (self: CHQuery<any, any, any, any, any>, table: any, alias: any, on: any) =>
+	self.leftAnyJoin(table, alias, on),
 )
 
 /** `query.crossJoin(table, alias)`: every pair of rows. */
@@ -579,8 +586,7 @@ export const innerJoinQuery: {
 	): CHQuery<Cols, Output, Joins & { readonly [K in Alias]: OutputToColumnDefs<JOutput> }, Route, JoinParams<Params, OnParams, Source, Joins, Alias> | JParams, Source>
 } = dual(4, (self: CHQuery<any, any, any, any, any>, query: any, alias: any, on: any) => self.innerJoinQuery(query, alias, on))
 
-/** `query.leftJoinQuery(subquery, alias, on)`: as `innerJoinQuery`, with the subquery's columns nullable. */
-export const leftJoinQuery: {
+type LeftJoinQuery<Extra = never> = {
 	<
 		Cols extends ColumnDefs,
 		Joins extends Record<string, ColumnDefs>,
@@ -602,7 +608,7 @@ export const leftJoinQuery: {
 		Output,
 		Joins & { readonly [K in Alias]: NullableColumnDefs<OutputToColumnDefs<JOutput>> },
 		Route,
-		JoinParams<Params, OnParams, Source, Joins, Alias> | JParams
+		Extra | JoinParams<Params, OnParams, Source, Joins, Alias> | JParams
 	>
 	<
 		Cols extends ColumnDefs,
@@ -627,9 +633,15 @@ export const leftJoinQuery: {
 		Output,
 		Joins & { readonly [K in Alias]: NullableColumnDefs<OutputToColumnDefs<JOutput>> },
 		Route,
-		JoinParams<Params, OnParams, Source, Joins, Alias> | JParams
+		Extra | JoinParams<Params, OnParams, Source, Joins, Alias> | JParams
 	>
-} = dual(4, (self: CHQuery<any, any, any, any, any>, query: any, alias: any, on: any) => self.leftJoinQuery(query, alias, on))
+}
+
+/** `query.leftJoinQuery(subquery, alias, on)`: as `innerJoinQuery`, with the subquery's columns nullable. */
+export const leftJoinQuery: LeftJoinQuery = dual(4, (self: CHQuery<any, any, any, any, any>, query: any, alias: any, on: any) => self.leftJoinQuery(query, alias, on))
+
+/** ClickHouse LEFT ANY JOIN, with the same nullable columns as leftJoinQuery. */
+export const leftAnyJoinQuery: LeftJoinQuery<ClauseEntry<"LEFT ANY JOIN", "clickhouse">> = dual(4, (self: CHQuery<any, any, any, any, any>, query: any, alias: any, on: any) => self.leftAnyJoinQuery(query, alias, on))
 
 /** `query.crossJoinQuery(subquery, alias)`: every pair of rows with the subquery's output. */
 export const crossJoinQuery: {

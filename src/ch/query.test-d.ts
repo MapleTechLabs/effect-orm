@@ -4,6 +4,7 @@ import type { DateTime } from "effect"
 import { expectTypeOf } from "expect-type"
 import type { Effect } from "effect"
 import * as CH from "./index"
+import * as Postgres from "../postgres"
 import type { InferQueryOutput } from "./query"
 import type { InferUnionOutput } from "./union"
 import type { CompiledQuery } from "./compile"
@@ -321,3 +322,10 @@ expectTypeOf<Extracted>().toEqualTypeOf<{
 	CH.from(T).select("a").distinctOn()
 	CH.from(T).select("a").forUpdate({ skipLocked: true, of: ["t"] })
 }
+
+const anyJoined = CH.from(Users)
+	.leftAnyJoinQuery(subquery, "agg", (u, a) => u.Id.eq(a.userId))
+	.select(($) => ({ name: $.Name, total: $.agg.totalAmount }))
+expectTypeOf<InferQueryOutput<typeof anyJoined>>().toEqualTypeOf<LeftJoinedSubOutput>()
+// @ts-expect-error ANY join strictness is only available in ClickHouse
+Postgres.compileUnsafe(anyJoined, {})
