@@ -994,6 +994,9 @@ function compileInner<
 			return compiled.sql
 		}, () => {
 			const joins = state.typedJoins.map((j, index) => {
+				if (j.strictness === "ANY" && currentDialect().name !== "clickhouse") {
+					fail(new QueryBuilderDefect({ message: `${currentDialect().name} has no LEFT ANY JOIN` }), undefined)
+				}
 				let tableSql: string
 				let source: TenantSource
 				// The sources before this join: what its ON and a table-valued function read.
@@ -1033,7 +1036,7 @@ function compileInner<
 					}
 				}
 				return {
-					type: j.type,
+					type: j.strictness === "ANY" ? "LEFT ANY" as const : j.type,
 					table: tableSql,
 					alias: quoteAlias(j.alias),
 					on: on ? rowFilter(`the ON clause of join ${JSON.stringify(j.alias)}`, on) : undefined,
