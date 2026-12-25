@@ -220,7 +220,7 @@ export const param = {
 	 * columns and not against everything. For a column declared as
 	 * `dateTimeString`, use {@link param.dateTimeString}.
 	 */
-	dateTime: makeParam<DateTime.Utc>("dateTime", T.dateTime.schema),
+	dateTime: makeParam<DateTime.Utc>("dateTime", T.CHDateTimeParam),
 
 	/**
 	 * The same bound, typed for a column declared as `dateTimeString`.

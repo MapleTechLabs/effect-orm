@@ -8,7 +8,7 @@
 // 4. Assembling into SqlQuery and calling the existing compileQuery()
 
 import { compiled, compiledUnsafe, fail } from "./failure"
-import { CHFloatResult, CHNumber, columnSqlName, custom, dateTime, dateTime64, type CHType, type ColumnDefs } from "./types"
+import { CHDateTimeFromString, CHDateTimeParam, CHFloatResult, CHNumber, columnSqlName, custom, dateTime, dateTime64, type CHType, type ColumnDefs } from "./types"
 import type { CHQuery, CHQueryState, ColumnAccessor, NeedsSelect } from "./query"
 import type { CHUnionQuery } from "./union"
 import { isExcludedSet, isInsert, type AnyInsert, type CHInsert, type ConflictClause, type ConflictTarget, type ExcludedSet } from "./insert"
@@ -37,7 +37,7 @@ import { mergeResultSchemas, schemaOf, withoutNull } from "./define-fn"
 import { notNullFactsOf } from "./facts"
 import { encodeValue, isSensitive, sqlLiteral, valueEncoder } from "./literal"
 import { checkedLiteral, clickhouseDialect, currentDialect, withDialect, type Dialect } from "./dialect"
-import { Context, Effect, Option, Schema } from "effect"
+import { Context, Effect, Option, Schema, SchemaGetter } from "effect"
 import { fiberLocal } from "../sql/fiber-local"
 import { QueryBuilderDefect, QueryBuilderError } from "./errors"
 import { withSubqueryCompiler } from "./subquery-context"
@@ -1438,8 +1438,27 @@ function synthesizeColumns(exprs: Record<string, unknown>): ColumnDefs {
 	return synthesized
 }
 
+/**
+ * The values a column read from `param.dateTime` compares with. ClickHouse's
+ * `DateTime` is whole seconds; another dialect writes a `Date` or `DateTime.Utc`
+ * as it writes the param. Text is the caller's own form and stays as given.
+ */
+function paramDateTimeLiteral(): Schema.Codec<any, any> {
+	const own = currentDialect().paramCodecs?.dateTime
+	if (own === undefined) return dateTime.literalSchema
+	// Where timestamps compare as text, `00:00:00.000` would not equal a stored `00:00:00`.
+	const written = Schema.String.pipe(
+		Schema.decodeTo(own as Schema.Codec<any, string>, {
+			decode: SchemaGetter.passthrough(),
+			encode: SchemaGetter.transform((text: string) => text.replace(/\.000$/, "")),
+		}),
+	)
+	return Schema.Union([CHDateTimeFromString, written, dateTime.literalSchema])
+}
+
 /** Built-in DateTime expressions accept the same comparison values as columns. */
 function derivedLiteralSchema(schema: Schema.Codec<any, any>): Schema.Codec<any, any> {
+	if (schema.ast === CHDateTimeParam.ast) return paramDateTimeLiteral()
 	if (schema.ast === dateTime.schema.ast) return dateTime.literalSchema
 	if (schema.ast === dateTime64.schema.ast) return dateTime64.literalSchema
 	// Preserve custom outer transformations; only unwrap a plain union.
