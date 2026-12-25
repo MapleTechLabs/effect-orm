@@ -126,7 +126,7 @@ export const length = <Q = never>(expr: Expr<string, Q>): Expr<number, Q | Postg
 	makeExpr(scalar.lazy(() => `length(${sql(expr)})`), T.int4.schema as Schema.Codec<number, unknown>)
 
 /** `coalesce(expr, fallback)`, no longer nullable. */
-export const coalesce = <A, Q1 = never, Q2 = never>(expr: Expr<A | null, Q1>, fallback: Expr<A, Q2>): Expr<A, Q1 | Q2> =>
+export const coalesce = <A, Q1 = never, Q2 = never>(expr: Expr<A | null, Q1>, fallback: Expr<A, Q2>): Expr<A, Q1 | Q2 | PostgresOnly> =>
 	makeExpr(
 		scalar.lazy(() => `coalesce(${sql(expr)}, ${sql(fallback)})`),
 		schemaOf<A>(fallback) ?? withoutNull(schemaOf<A | null>(expr)),
