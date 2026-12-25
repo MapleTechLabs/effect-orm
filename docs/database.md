@@ -581,7 +581,9 @@ export const authors = (org: string, ids: ReadonlyArray<number>) =>
   checks `run`.
 - **Bound-parameter limits.** On a dialect with a limit on the values one statement may
   bind (D1: 100, Postgres: 65535), a large batch is split into statements that each fit,
-  with room for the query's own params. The statements run one after another on the
+  with room for the query's own params. On D1, text and whole-number keys go as one bound JSON
+  array instead (`IN (SELECT value FROM json_each(?))`), 1,000 keys to a statement; other keys,
+  such as timestamps, are split. The statements run one after another on the
   batch's connection. Each key is in exactly one of them, so its rows keep the query's
   `ORDER BY`. ClickHouse inlines values and has no such limit.
 - **`limit` and `offset`** would apply to the whole batch, not to each key, so a query with

@@ -331,6 +331,7 @@ const checkedSyntax = (dialect: Dialect): SqlSyntax => ({
 	inexactNumberText: dialect.inexactNumberText,
 	fractionComparableIntegers: dialect.fractionComparableIntegers,
 	comparisonCast: dialect.comparisonCast,
+	jsonKeyList: dialect.jsonKeyList,
 	concat: dialect.concat,
 	quoteIdent: (name) => checked(dialect, dialect.quoteIdent(name), "an identifier", "a name"),
 	rawTableNames: dialect.rawTableNames,

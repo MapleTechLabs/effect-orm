@@ -1,6 +1,6 @@
 // `findMany` on SQLite (node:sqlite) and on a local D1 binding. D1 binds at
-// most 100 values per statement, so a level with more keys than that is split
-// into several `IN (...)` statements.
+// most 100 values per statement, so a level with more keys than that sends them
+// as one JSON array.
 import * as D1Client from "@effect/sql-d1/D1Client"
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient"
 import { Effect } from "effect"
@@ -74,7 +74,7 @@ it("loads nested relations on SQLite, pinned to the tenant, one statement per le
 	expect(statements[1]).toMatch(/"org_id" = \?/)
 })
 
-it("splits a level's IN list to fit D1's 100 bound values", async () => {
+it("sends a level's keys as one value where a list would pass D1's 100", async () => {
 	const mf = new Miniflare({
 		modules: true,
 		script: "export default { fetch() { return new Response('D1 relations test') } }",
@@ -100,9 +100,8 @@ it("splits a level's IN list to fit D1's 100 bound values", async () => {
 		expect(units).toHaveLength(250)
 		expect(units.every((unit) => unit.locks.length === 2 && unit.locks.every((lock) => lock.unit?.id === unit.id))).toBe(true)
 		expect(units[0]!.locks.map((lock) => lock.id)).toEqual([2, 1])
-		// 250 unit keys: 99 per statement next to the tenant pin is 3 statements;
-		// the 250 distinct unit_id keys of the locks level split the same way.
-		expect(statements).toHaveLength(7)
+		// 250 unit keys, then the 250 distinct unit_id keys of the locks level.
+		expect(statements).toHaveLength(3)
 		for (const statement of statements) expect((statement.match(/\?/g) ?? []).length).toBeLessThanOrEqual(100)
 	} finally {
 		await mf.dispose()
@@ -164,7 +163,7 @@ it("filters by related rows and counts them on SQLite, inside the outer tenant",
 	})
 })
 
-it("splits a _count level to fit D1's 100 bound values", async () => {
+it("sends a _count level's keys as one value where a list would pass D1's 100", async () => {
 	const mf = new Miniflare({
 		modules: true,
 		script: "export default { fetch() { return new Response('D1 relation counts test') } }",
@@ -192,8 +191,8 @@ it("splits a _count level to fit D1's 100 bound values", async () => {
 		)
 		expect(units).toHaveLength(250)
 		expect(units.every((unit) => unit._count.locks === 2)).toBe(true)
-		// The top level, then 3 grouped count statements of at most 99 keys.
-		expect(statements).toHaveLength(4)
+		// The top level, then one grouped count statement.
+		expect(statements).toHaveLength(2)
 		for (const statement of statements) expect((statement.match(/\?/g) ?? []).length).toBeLessThanOrEqual(100)
 	} finally {
 		await mf.dispose()

@@ -21,6 +21,7 @@ import { fail } from "../ch/failure"
 import { known, raw } from "../sql/sql-fragment"
 import { Database, TransactionOpen, type DatabaseApi } from "./database"
 import type { DatabaseError } from "./errors"
+import { chunks, keyBatches, keyIn } from "./key-list"
 
 type AnyTable = Table<string, any, any, any>
 
@@ -347,12 +348,6 @@ const distinct = (values: ReadonlyArray<unknown>): Array<unknown> => [
 	...new Set(values.filter((value) => value !== null && value !== undefined)),
 ]
 
-const chunks = <A>(values: ReadonlyArray<A>, size: number): Array<ReadonlyArray<A>> => {
-	const out: Array<ReadonlyArray<A>> = []
-	for (let i = 0; i < values.length; i += size) out.push(values.slice(i, i + size))
-	return out
-}
-
 const levelQuery = (
 	tables: RelationTables,
 	relations: Relations,
@@ -383,7 +378,7 @@ const keyMatch = (parent: AnyTable, target: AnyTable, relation: Relation, rows: 
 			: []
 	const tenantColumn = target.tenantColumn
 	return ($: any): ReadonlyArray<Condition | undefined> => [
-		$[relation.to].in_(...keys),
+		keyIn($[relation.to], keys),
 		tenantColumn !== undefined && tenants.length === 1 ? $[tenantColumn].eq(tenants[0]) : undefined,
 	]
 }
@@ -411,7 +406,8 @@ const runBatched = <A>(
 		if (limit !== undefined && keys.length > 1) {
 			const one = yield* compileCH(queryFor(keys.slice(0, 1)) as any, undefined, { dialect: db.dialect })
 			const size = Math.max(1, limit - (one.parameters.length - 1))
-			if (keys.length > size) batches = chunks(keys, size)
+			const compile = (batch: ReadonlyArray<unknown>) => compileCH(queryFor(batch) as any, undefined, { dialect: db.dialect })
+			if (keys.length > size) batches = (yield* keyBatches(db.dialect, keys, size, compile)) ?? chunks(keys, size)
 		}
 		const out: Array<A> = []
 		for (const batch of batches) {

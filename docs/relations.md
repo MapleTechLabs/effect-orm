@@ -233,6 +233,10 @@ The filters, `count()` and `_count` are plain correlated `EXISTS` and `count(*)`
 SQLite and D1 as on Postgres, with the same tenant rule. Each filter binds its own `where` values
 inside the outer statement, so they count toward D1's 100 bound values.
 
+When a level has more keys than D1 binds in one statement, `findMany` sends text and whole-number
+keys as one JSON array, `IN (SELECT value FROM json_each(?))`, 1,000 keys to a statement. Other
+keys, such as fractions, are split into lists that fit.
+
 _(Backed by `src/sqlite/relations.test.ts`.)_
 
 ## On MySQL and MariaDB
