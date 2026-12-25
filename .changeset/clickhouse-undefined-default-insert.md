@@ -1,5 +1,5 @@
 ---
-"@maple-dev/effect-orm": patch
+"@maple-dev/effect-orm": minor
 ---
 
 An insert into a ClickHouse table that leaves out a column declared `default: undefined` or `defaultExpr: undefined` now fails when it compiles. The option makes the column optional in the insert's type but writes no `DEFAULT`, so ClickHouse stored the type's empty value (`0`, `""`) without an error. Write the column, or give its definition a default.
