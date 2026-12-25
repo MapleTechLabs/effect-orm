@@ -1900,11 +1900,16 @@ const sensitiveLiterals = fiberLocal(
 	}),
 )
 
+/** JSON has no bigint; as an object it equals no string or number. */
+const bigintAsObject = (_: string, value: unknown): unknown => (typeof value === "bigint" ? { bigint: String(value) } : value)
+
 /**
  * Run a compile with its literal values bound, on a dialect that binds params:
  * each value becomes a param of its own, the same value the same param, so the
  * statement text carries no values and renders the same way every time it is
- * rendered. A nested compile shares the outer one's values.
+ * rendered. Values for columns of two types are two params, even when they look
+ * the same: Postgres gives a param one type, and `$1` for a `text` and a `date`
+ * column fails. A nested compile shares the outer one's values.
  */
 function withBoundLiterals<A>(dialect: Dialect, body: () => A): A {
 	if (dialect.params._tag !== "bind" || activeLiteralBinder() !== undefined) return body()
@@ -1912,8 +1917,8 @@ function withBoundLiterals<A>(dialect: Dialect, body: () => A): A {
 	const names = new Map<string, string>()
 	return boundLiterals.with(values, () =>
 		sensitiveLiterals.with(new Set(), () =>
-			withLiteralBinder((wire, sensitive) => {
-				const key = `${typeof wire}\0${JSON.stringify(wire)}`
+			withLiteralBinder((wire, sensitive, type = "") => {
+				const key = `${type}\0${typeof wire}\0${JSON.stringify(wire, bigintAsObject)}`
 				let name = names.get(key)
 				if (name === undefined) {
 					name = `${LITERAL_PARAM}${names.size}`

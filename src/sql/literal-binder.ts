@@ -11,10 +11,11 @@ import { fiberLocal } from "./fiber-local"
 
 
 /**
- * Takes an encoded wire value, and whether it was given as `Redacted`; returns
- * the SQL that stands for it.
+ * Takes an encoded wire value, whether it was given as `Redacted`, and the SQL
+ * type of the column it is written for, when it is known; returns the SQL that
+ * stands for it.
  */
-export type LiteralBinder = (wire: unknown, sensitive?: boolean) => string
+export type LiteralBinder = (wire: unknown, sensitive?: boolean, type?: string) => string
 
 // Kept in the compiling fiber's context; see `fiber-local.ts`.
 const current = fiberLocal(

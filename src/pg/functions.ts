@@ -295,7 +295,7 @@ export const asBoolean = <Q = never>(condition: Condition<Q>): Expr<boolean, Q |
  * so `typedValue(T.columns.at, ms)` is a timestamptz wherever an expression goes.
  */
 export const typedValue = <A>(type: CHType<string, A, any>, value: A): Expr<A> =>
-	makeExpr(known(() => encodeLiteral(type.literalSchema, value, "typedValue")), type.schema as Schema.Codec<A, unknown>)
+	makeExpr(known(() => encodeLiteral(type.literalSchema, value, "typedValue", type.sql)), type.schema as Schema.Codec<A, unknown>)
 
 // Window functions, used through `over(expr, windowSpec(...))`.
 

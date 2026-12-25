@@ -3,7 +3,7 @@
 // same value is one param. ClickHouse and DDL keep writing literals.
 
 import { afterAll, describe, expect, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import * as CH from "../ch/index"
 import * as PG from "../postgres"
 import * as S from "../schema"
@@ -147,4 +147,52 @@ describe("typed placeholders", () => {
 		const compiled = PG.compileUnsafe(PG.insertInto(Scores).values([{ id: 9.75, ok: true, tags: [] }]))
 		expect(compiled.sql).not.toContain("::numeric")
 	})
+})
+
+describe("values that look the same", () => {
+	const exact = PG.custom("int8", Schema.Union([Schema.BigInt, Schema.BigIntFromString]))
+	const day = PG.custom("date", Schema.String)
+	const Invoices = PG.table("invoices", {
+		columns: { number: PG.text, count: PG.int4, cents: exact, due: day, parts: PG.array(exact) },
+		primaryKey: ["number"],
+	})
+	const large = 9_007_199_254_740_993n
+
+	const run = <A>(compiled: PG.CompiledQuery<A>) =>
+		Effect.promise(() => db.query<Record<string, unknown>>(compiled.sql, [...compiled.parameters])).pipe(
+			Effect.flatMap((result) => compiled.decodeRows(result.rows)),
+		)
+
+	const setup = Effect.promise(() =>
+		db.exec(`
+			CREATE TABLE IF NOT EXISTS invoices (number text PRIMARY KEY, count int4, cents int8, due date, parts int8[]);
+			INSERT INTO invoices VALUES ('100', 100, 100, '2026-01-31', '{100}'), ('big', 1, ${large}, '2026-01-31', '{${large}}') ON CONFLICT DO NOTHING
+		`),
+	)
+
+	it.effect("a bigint is bound, past what a number holds and inside an array", () =>
+		Effect.gen(function* () {
+			yield* setup
+			const compiled = PG.compileUnsafe(
+				PG.from(Invoices).select("number").where(($) => [$.cents.eq(large), $.cents.in_(1n, large), $.parts.eq([large])]),
+				{},
+			)
+			expect(compiled.parameters).toEqual([large, 1n, [large]])
+			expect(yield* run(compiled)).toEqual([{ number: "big" }])
+		}),
+	)
+
+	it.effect("one text compared with columns of two types is two params, since Postgres gives a param one type", () =>
+		Effect.gen(function* () {
+			yield* setup
+			const compiled = PG.compileUnsafe(
+				PG.from(Invoices)
+					.select("number")
+					.where(($) => [$.number.neq("2026-01-31"), $.due.eq("2026-01-31"), $.due.lte("2026-01-31"), $.count.eq(100), $.cents.eq(100n)]),
+				{},
+			)
+			expect(compiled.parameters).toEqual(["2026-01-31", "2026-01-31", 100, 100n])
+			expect(yield* run(compiled)).toEqual([{ number: "100" }])
+		}),
+	)
 })

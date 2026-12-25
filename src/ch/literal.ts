@@ -124,11 +124,12 @@ export const isSensitive = (value: unknown): boolean =>
  *
  * The schema is the contract in both directions, so a value of the wrong shape
  * fails here — while building the SQL — instead of becoming part of it.
+ * `type` is the SQL type of the column the value is for, when there is one.
  */
-export function encodeLiteral<A>(schema: Schema.Codec<A, any>, value: unknown, context: string): string {
+export function encodeLiteral<A>(schema: Schema.Codec<A, any>, value: unknown, context: string, type?: string): string {
 	const wire = encodeValue(schema, value, context)
 	const bind = activeLiteralBinder()
-	return bind !== undefined ? bind(wire, isSensitive(value)) : (activeSqlSyntax()?.literal ?? sqlLiteral)(wire, context)
+	return bind !== undefined ? bind(wire, isSensitive(value), type) : (activeSqlSyntax()?.literal ?? sqlLiteral)(wire, context)
 }
 
 /**
@@ -161,4 +162,4 @@ export const encodeColumnLiteral = (
 	columnType: CHType<string, any, any>,
 	value: unknown,
 	column: string,
-): string => encodeLiteral(columnType.literalSchema, value, `column ${column}`)
+): string => encodeLiteral(columnType.literalSchema, value, `column ${column}`, columnType.sql)
