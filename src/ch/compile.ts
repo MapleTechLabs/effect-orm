@@ -1619,24 +1619,15 @@ function mixedNumberColumns(queries: ReadonlyArray<CHQuery<any, any, any, any>>,
 const ORDERED_ALIKE = /^(tinyint|smallint|int|int unsigned|bigint|boolean|double|date|datetime\(3\)|decimal\(\d+,\d+\))$/
 
 /**
- * What an order key is ordered as, or `undefined` when a branch might order it
- * unlike the union: keys that agree in every branch sort alike there. A number
- * or a time is its declared type. Text sorts by its column's collation, which
- * a table does not declare, so it is that one column of that one table, and
- * short enough (1,020 bytes) for the server to compare whole.
+ * The declared type an order key is ordered as, or `undefined` when a branch
+ * might order it unlike the union: keys that agree in every branch sort alike
+ * there. Text never does: its collation is not declared, and a column declared
+ * `varchar` may be an ENUM, which its table sorts by position.
  */
-const orderedAs = (query: CHQuery<any, any, any, any>, expr: unknown): string | undefined => {
+const orderedAs = (expr: unknown): string | undefined => {
 	if (!isExprLike(expr)) return undefined
 	const type = columnTypeOf(expr as Expr<any>)
-	const column = plainColumn(expr.toFragment())
-	if (type === undefined || column === undefined) return undefined
-	if (ORDERED_ALIKE.test(type.sql)) return type.sql
-	const { fromQuery, fromUnion, tableFragment, ctes, tableName } = query._state
-	const length = /^varchar\((\d+)\)$/.exec(type.sql)?.[1]
-	const alias = `${sourceAlias(query._state)}.`
-	return length !== undefined && Number(length) <= 255 && !fromQuery && !fromUnion && tableFragment === undefined && ctes.length === 0 && column.startsWith(alias)
-		? JSON.stringify([tableName, column.slice(alias.length)])
-		: undefined
+	return type !== undefined && plainColumn(expr.toFragment()) !== undefined && ORDERED_ALIKE.test(type.sql) ? type.sql : undefined
 }
 
 /** The most rows a branch is cut to. A page near a large table's end sorts most of it in the branch and again in the union, slower than once. */
@@ -1659,7 +1650,7 @@ const limitedBranches = (state: CHUnionQuery<any>["_state"]): ReadonlyArray<CHQu
 	const alike = specs.every((spec) => {
 		// A malformed spec is reported where the union's own ORDER BY is written.
 		if (!Array.isArray(spec) || (spec[1] !== "asc" && spec[1] !== "desc")) return false
-		const kinds = queries.map((q) => orderedAs(q, selectExprsOf(q)?.[spec[0]]))
+		const kinds = queries.map((q) => orderedAs(selectExprsOf(q)?.[spec[0]]))
 		return kinds[0] !== undefined && kinds.every((kind) => kind === kinds[0])
 	})
 	if (!alike) return queries

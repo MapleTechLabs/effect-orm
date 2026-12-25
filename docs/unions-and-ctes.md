@@ -49,9 +49,9 @@ MySQL.compileUnionUnsafe(MySQL.unionAll(withLiteral, withDecimal), {}, { dialect
 MySQL and MariaDB read every row of every branch before they apply the outer `ORDER BY … LIMIT`. So
 there a union with both also writes them into each branch that reads one whole table (no `where`, no
 join, no subquery), cut to `limit + offset` rows, which an index on the sort key can serve. It does so when every `orderBy` alias is a plain column of the
-same declared number, `date`, `datetime` or `boolean` type in every branch, or the same `varchar` column (255
-or shorter) of the same table. Text of two tables may differ in collation, so ordering by it leaves
-the branches as they are; so does an expression. A branch with its own `limit`, `groupBy`
+same declared number, `date`, `datetime` or `boolean` type in every branch. Text may sort differently in
+a table than in the union (by its collation, or as an `ENUM`), so ordering by it leaves the branches
+as they are; so does an expression. A branch with its own `limit`, `groupBy`
 or `distinct` is never changed, and neither is a union whose `limit + offset` is over 10,000.
 
 A filtered branch is left alone too, because the library does not know which index serves it. For a

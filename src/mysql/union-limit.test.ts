@@ -72,9 +72,9 @@ describe("a union's ORDER BY and LIMIT on MySQL", () => {
 		expect(page(9_951)).toBe(1)
 	})
 
-	it("take a short varchar only from one table, and never other text or an expression", () => {
+	it("are left as they are when ordered by text or an expression", () => {
 		const by = (alias: "key" | "note", a: typeof Posts, b: typeof Posts | typeof Comments) => limits(compile(MySQL.unionAll(rows(a), rows(b)).orderBy([alias, "asc"]).limit(5)))
-		expect(by("key", Posts, Posts)).toBe(3)
+		expect(by("key", Posts, Posts)).toBe(1)
 		expect(by("key", Posts, Comments)).toBe(1)
 		expect(by("note", Posts, Posts)).toBe(1)
 		const computed = MySQL.from(Posts).select(($) => ({ n: $.id.add(1) }))
