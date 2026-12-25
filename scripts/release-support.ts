@@ -59,5 +59,5 @@ export const runCommand = Effect.fn("release.runCommand")(function* (
 				})
 			return output
 		}),
-	).pipe(Effect.timeout("3 minutes"))
+	).pipe(Effect.timeout("10 minutes"))
 })
