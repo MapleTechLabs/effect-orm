@@ -79,14 +79,15 @@ const idOf = (value: object | undefined): number => {
 	return id
 }
 
-const contextKey = (context: Context.Context<never>, params: object): ReadonlyArray<unknown> => {
+/** Equal for lookups that may share a statement, `undefined` when nobody can tell which transaction this one is in. */
+const contextKey = (context: Context.Context<never>, params: object): ReadonlyArray<unknown> | undefined => {
 	const database = Context.getOrUndefined(context, Database)
 	const client = clientOf(database)
+	if (client === undefined) return undefined
 	return [
 		idOf(database),
 		idOf(Context.getOrUndefined(context, TransactionOpen)),
-		// Without its client nobody can tell which transaction a lookup is in, so it is sent alone.
-		client === undefined ? ++nextId : idOf(Context.getOrUndefined(context, client.transactionService)),
+		idOf(Context.getOrUndefined(context, client.transactionService)),
 		params,
 	]
 }
@@ -97,6 +98,8 @@ const resolverFor = (query: CHQuery<any, any, any, any, any>, key: string) => {
 	return RequestResolver.makeWith<LookupRequest>({
 		batchKey: (entry) => {
 			const value = contextKey(entry.context as Context.Context<never>, entry.request.params)
+			// Sent alone. Effect asks for the key again to cancel a lookup, so it must be the same one.
+			if (value === undefined) return entry
 			const found = MutableHashMap.get(keys, value)
 			if (found._tag === "Some") return found.value
 			const stable = { value }
@@ -107,7 +110,7 @@ const resolverFor = (query: CHQuery<any, any, any, any, any>, key: string) => {
 		collectWhile: () => true,
 		runAll: (entries: NonEmptyArray<Request.Entry<LookupRequest>>, batchKey) =>
 			Effect.gen(function* () {
-				MutableHashMap.remove(keys, (batchKey as { value: ReadonlyArray<unknown> }).value)
+				if (batchKey !== entries[0]) MutableHashMap.remove(keys, (batchKey as { value: ReadonlyArray<unknown> }).value)
 				const state = query._state
 				if (state.limitValue !== undefined || state.offsetValue !== undefined) {
 					return yield* new QueryBuilderError({

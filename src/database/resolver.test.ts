@@ -2,7 +2,7 @@
 // one `WHERE key IN (...)` statement. Counted on PGlite through `observe`.
 
 import { assert, expect, layer } from "@effect/vitest"
-import { Cause, Context, Deferred, Effect, Exit, Layer, Result } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Result } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as CH from "../ch/index"
 import * as PG from "../postgres"
@@ -186,6 +186,16 @@ layer(Live, { excludeTestServices: true })("Request batching on PGlite", (it) =>
 			const unknown = { dialect, run, runWrite, batch, stream, query, execute, transaction, retryContention }
 			const alone = yield* counted(Effect.provideService(lookups, Db.Database, unknown))
 			expect([alone.value, alone.sent.length]).toEqual([both, 2])
+
+			// A lookup cancelled before it is sent is not sent, on either.
+			for (const service of [db, unknown]) {
+				const cancelled = Effect.gen(function* () {
+					yield* Fiber.interrupt(yield* Effect.forkChild(userById(1), { startImmediately: true }))
+					return yield* userById(2)
+				})
+				const { value, sent } = yield* counted(Effect.provideService(cancelled, Db.Database, service))
+				expect([value, sent.length]).toEqual([both[1], 1])
+			}
 		}),
 	)
 
