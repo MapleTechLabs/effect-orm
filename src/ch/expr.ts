@@ -842,7 +842,13 @@ export function makeExpr<T>(
 	/** An operand: another expression as-is, a plain value through the codec. */
 	function operand(value: unknown): SqlFragment {
 		if (value === null || value === undefined) return refusedNull(value)
-		const sql = literal !== undefined && !isExprLike(value) ? literal(value) : toFragment(value)
+		const sql =
+			literal !== undefined && !isExprLike(value)
+				? literal(value)
+				: typeof value === "string"
+					? // Text is data (an email, a name): bound where the compile binds, as beside a column.
+						boundString(value)
+					: toFragment(value)
 		return operandCast === undefined ? sql : known(() => operandCast(compile(sql)))
 	}
 

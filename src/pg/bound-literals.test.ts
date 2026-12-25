@@ -40,6 +40,19 @@ describe("bound literals", () => {
 		expect(compiled.tenantScope).toBe("single-tenant")
 	})
 
+	it("binds text compared with an expression, as with a column", () => {
+		const compiled = PG.compileUnsafe(
+			PG.from(Users)
+				.select("email")
+				.where(($) => [PG.lower($.email).eq("a@x"), PG.lower($.email).in_("a@x", "b@x"), PG.length($.email).gt(2), PG.lit("k").neq("secret")]),
+		)
+		expect(compiled.sql).not.toMatch(/a@x|b@x|secret/)
+		expect(compiled.sql).toContain(`lower("users"."email") = $1`)
+		expect(compiled.sql).toContain(`lower("users"."email") IN ($1, $2)`)
+		expect(compiled.sql).toContain(`> 2`)
+		expect(compiled.parameters).toEqual(["a@x", "b@x", "secret"])
+	})
+
 	it("binds a plain LIKE pattern", () => {
 		const compiled = PG.compileUnsafe(PG.from(Users).select("email").where(($) => [$.email.like("secret%")]))
 		expect(compiled.sql).toContain(`LIKE $1`)
