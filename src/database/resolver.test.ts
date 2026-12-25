@@ -2,7 +2,7 @@
 // one `WHERE key IN (...)` statement. Counted on PGlite through `observe`.
 
 import { assert, expect, layer } from "@effect/vitest"
-import { Cause, Effect, Exit, Layer, Result } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Result } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as CH from "../ch/index"
 import * as PG from "../postgres"
@@ -122,6 +122,98 @@ layer(Live, { excludeTestServices: true })("Request batching on PGlite", (it) =>
 				{ id: 2, name: "Bob" },
 			])
 			assert.strictEqual(sent.length, 2)
+		}),
+	)
+
+	// `sql.withTransaction` opens a transaction the `Database` is not told of, and a
+	// service that keeps its client to itself leaves none in the context to ask.
+	const userById = Db.findById(CH.from(Users).select("id", "name").crossTenant(), { key: "id" })
+	const both = [{ id: 1, name: "Ann" }, { id: 2, name: "Bob" }]
+	const withoutClient = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+		Effect.updateContext(effect, (context: Context.Context<R>) => Context.omit(SqlClient.SqlClient)(context as Context.Context<SqlClient.SqlClient>) as Context.Context<R>)
+	// One type for both, so a test can pick either.
+	type Open = <A, E, R>(body: Effect.Effect<A, E, R>) => Effect.Effect<A, unknown, R>
+	const transactions = (sql: SqlClient.SqlClient, db: Db.DatabaseApi): Record<"sql.withTransaction" | "db.transaction", Open> => ({
+		"sql.withTransaction": (body) => sql.withTransaction(body),
+		"db.transaction": (body) => db.transaction(body) as never,
+	})
+	for (const name of ["sql.withTransaction", "db.transaction"] as const) {
+		for (const client of ["no client", "the client"] as const) {
+			const scenario = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => (client === "no client" ? withoutClient(effect) : effect)
+
+			it.effect(`${name}, ${client} in context: a lookup inside shares no batch with one outside`, () =>
+				Effect.gen(function* () {
+					const open = transactions(yield* SqlClient.SqlClient, yield* Db.Database)[name]
+					const opened = yield* Deferred.make<void>()
+					const inside = open(Effect.andThen(Deferred.succeed(opened, undefined), userById(1)))
+					const outside = Effect.andThen(Deferred.await(opened), userById(2))
+					const { value, sent } = yield* counted(scenario(Effect.all([inside, outside], { concurrency: "unbounded" })))
+					expect(value).toEqual(both)
+					assert.strictEqual(sent.length, 2)
+				}),
+			)
+
+			it.effect(`${name}, ${client} in context: a lookup in a savepoint shares no batch with one in the transaction around it`, () =>
+				Effect.gen(function* () {
+					const open = transactions(yield* SqlClient.SqlClient, yield* Db.Database)[name]
+					const opened = yield* Deferred.make<void>()
+					const nested = open(Effect.andThen(Deferred.succeed(opened, undefined), userById(1)))
+					const around = Effect.andThen(Deferred.await(opened), userById(2))
+					const { value, sent } = yield* counted(scenario(open(Effect.all([nested, around], { concurrency: "unbounded" }))))
+					expect(value).toEqual(both)
+					assert.strictEqual(sent.length, 2)
+				}),
+			)
+
+			it.effect(`${name}, ${client} in context: lookups in one transaction still share a batch`, () =>
+				Effect.gen(function* () {
+					const open = transactions(yield* SqlClient.SqlClient, yield* Db.Database)[name]
+					const { value, sent } = yield* counted(scenario(open(Effect.forEach([1, 2], userById, { concurrency: "unbounded" }))))
+					expect(value).toEqual(both)
+					assert.strictEqual(sent.length, 1)
+				}),
+			)
+		}
+	}
+
+	it.effect("lookups in two transactions open side by side never share a batch", () =>
+		Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient
+			// PGlite has one connection, so both stand on it: what tells them apart is the client's transaction value.
+			const connection = yield* sql.reserve
+			const inOwnTransaction = (id: number) => Effect.provideService(userById(id), sql.transactionService, [connection, 0])
+			const { value, sent } = yield* counted(withoutClient(Effect.forEach([1, 2], inOwnTransaction, { concurrency: "unbounded" })))
+			expect(value).toEqual(both)
+			assert.strictEqual(sent.length, 2)
+		}).pipe(Effect.scoped),
+	)
+
+	it.effect("batches on a copied Database, and never on one that does not know its client", () =>
+		Effect.gen(function* () {
+			const db = yield* Db.Database
+			const { dialect, run, runWrite, batch, stream, query, execute, transaction, retryContention } = db
+			const lookups = Effect.forEach([1, 2], userById, { concurrency: "unbounded" })
+			const copy = yield* counted(Effect.provideService(lookups, Db.Database, { ...db }))
+			expect([copy.value, copy.sent.length]).toEqual([both, 1])
+			const unknown = { dialect, run, runWrite, batch, stream, query, execute, transaction, retryContention }
+			const alone = yield* counted(Effect.provideService(lookups, Db.Database, unknown))
+			expect([alone.value, alone.sent.length]).toEqual([both, 2])
+
+			// A copy with a `run` of its own may use another client, and a mock knows none.
+			const rerouted = yield* counted(Effect.provideService(lookups, Db.Database, { ...db, run: ((...args: Parameters<typeof run>) => run(...args)) as typeof run }))
+			expect([rerouted.value, rerouted.sent.length]).toEqual([both, 2])
+			const mock = Layer.mock(Db.Database)({ dialect, run: (() => Effect.succeed([both[0]])) as never })
+			expect(yield* Effect.provide(userById(1), mock)).toEqual(both[0])
+
+			// A lookup cancelled before it is sent is not sent, on either.
+			for (const service of [db, unknown]) {
+				const cancelled = Effect.gen(function* () {
+					yield* Fiber.interrupt(yield* Effect.forkChild(userById(1), { startImmediately: true }))
+					return yield* userById(2)
+				})
+				const { value, sent } = yield* counted(Effect.provideService(cancelled, Db.Database, service))
+				expect([value, sent.length]).toEqual([both[1], 1])
+			}
 		}),
 	)
 

@@ -346,6 +346,25 @@ const committed = (state: OpenState) =>
 		state.open = false
 	})
 
+// What a `Database` was made from, for code that must see the client's own
+// transactions. A property, not a `WeakMap`, so a copy (`{ ...db }`) keeps it.
+const MadeFrom: unique symbol = Symbol.for("@maple-dev/effect-orm/Database/madeFrom")
+
+interface MadeFrom {
+	readonly client: SqlClient.SqlClient
+	readonly run: unknown
+}
+
+/**
+ * The `SqlClient` a `Database` runs its queries on, when `fromSqlClient` made
+ * it. Not for a copy with another `run`, which may use another client, nor for
+ * a mock that answers every property.
+ */
+export const clientOf = (database: DatabaseApi | undefined): SqlClient.SqlClient | undefined => {
+	const made = (database as { readonly [MadeFrom]?: MadeFrom } | undefined)?.[MadeFrom]
+	return made !== undefined && made.run === database?.run ? made.client : undefined
+}
+
 /** A `Database` over an Effect `SqlClient`, typed with its dialect's function set. */
 export const fromSqlClient = <Functions extends string = string>(
 	sql: SqlClient.SqlClient,
@@ -739,7 +758,9 @@ export const fromSqlClient = <Functions extends string = string>(
 			? once(body, options)
 			: retryContention(once(body, options), options.retry === "contention" ? undefined : options.retry)
 
-	return { dialect, run, runWrite, batch, stream, query, execute, transaction, retryContention }
+	const database: DatabaseApi<Functions> = { dialect, run, runWrite, batch, stream, query, execute, transaction, retryContention }
+	const madeFrom: MadeFrom = { client: sql, run }
+	return Object.assign(database, { [MadeFrom]: madeFrom })
 }
 
 const field = (value: unknown, key: string): unknown =>

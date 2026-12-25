@@ -295,6 +295,56 @@ for (const [name, url, dialect] of servers) {
 			})
 		}
 
+		for (const prepared of [true, false]) {
+			it(`compares a subquery's param.dateTime column to the millisecond (${prepared ? "prepared" : "text protocol"})`, async () => {
+				const [whole, before, quarter] = ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.249Z", "2026-01-01T00:00:00.250Z"]
+				const seen = await run(prepared, (db) =>
+					Effect.gen(function* () {
+						yield* db.run(MySQL.insertInto(T).values([whole, quarter].map((at, id) => ({ id, note: "", enabled: true, score: null, at: DateTime.makeUnsafe(at) }))))
+						const set = MySQL.from(T).select(($) => ({ id: $.id, at: MySQL.coalesce($.at, MySQL.param.dateTime("p")) }))
+						const param = MySQL.from(T).select(($) => ({ id: $.id, at: MySQL.param.dateTime("p") }))
+						const found: Array<unknown> = []
+						for (const inner of [set, param]) {
+							for (const text of [before, quarter]) {
+								for (const value of [new Date(text), DateTime.makeUnsafe(text)]) {
+									const after = yield* db.run(MySQL.fromQuery(inner, "s").select("id").where(($) => [$.at.gt(value)]), { p: new Date(quarter) })
+									const same = yield* db.run(MySQL.fromQuery(inner, "s").select("id").where(($) => [$.at.eq(value)]), { p: new Date(quarter) })
+									found.push([after, same].map((rows) => rows.map((row) => row.id).sort()))
+								}
+							}
+						}
+						return found
+					}),
+				)
+				const twice = <A>(value: A) => [value, value]
+				expect(seen).toEqual([
+					// The set column: after and at .249, then .250.
+					...twice([[1], []]),
+					...twice([[], [1]]),
+					// The param on its own is .250 on both rows.
+					...twice([[0, 1], []]),
+					...twice([[], [0, 1]]),
+				])
+			})
+
+			it(`still matches a whole second in a DATETIME without a fraction (${prepared ? "prepared" : "text protocol"})`, async () => {
+				const seen = await run(prepared, (db) =>
+					Effect.gen(function* () {
+						yield* db.execute({ sql: `ALTER TABLE \`${table}\` MODIFY at DATETIME` })
+						const at = DateTime.makeUnsafe("2026-01-01T00:00:00Z")
+						yield* db.run(MySQL.insertInto(T).values([{ id: 1, note: "", enabled: true, score: null, at }]))
+						const inner = MySQL.from(T).select(($) => ({ id: $.id, at: MySQL.coalesce($.at, MySQL.param.dateTime("p")) }))
+						const found: Array<unknown> = []
+						for (const op of ["eq", "gte", "lte", "gt", "lt"] as const) {
+							found.push((yield* db.run(MySQL.fromQuery(inner, "s").select("id").where(($) => [$.at[op](new Date(at.epochMilliseconds))]), { p: at })).length)
+						}
+						return found
+					}),
+				)
+				expect(seen).toEqual([1, 1, 1, 0, 0])
+			})
+		}
+
 		// SET TRANSACTION and START TRANSACTION go as one statement: a READ ONLY insert failing proves both ran.
 		it("starts a transaction with its settings and rolls back a failed one", async () => {
 			const seen = await run(true, (db) =>

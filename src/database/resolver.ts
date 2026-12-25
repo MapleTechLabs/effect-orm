@@ -6,18 +6,19 @@
 // Effect's `SqlResolver` keys batches by the `SqlClient` transaction found in
 // context. A `Database` does not need a `SqlClient` in context, so the batch
 // key here is built from what `Database` itself uses: the `Database` service,
-// its open transaction, the client transaction when a client is in context,
-// and the params the lookup was given.
+// its open transaction, the open transaction of the client it was made from
+// (`sql.withTransaction` opens one without telling the `Database`), and the
+// params the lookup was given. A `Database` that `fromSqlClient` did not make
+// has no client to ask, so its lookups are not batched.
 
 import { Cause, Context, Effect, Exit, MutableHashMap, Request, RequestResolver } from "effect"
-import * as SqlClient from "effect/sql/SqlClient"
 import type { NonEmptyArray } from "effect/Array"
 import { compileCH, type CompiledQueryDecodeError } from "../ch/compile"
 import { QueryBuilderError } from "../ch/errors"
 import type { ParamsSatisfied } from "../ch/expr"
 import type { CHQuery, NeedsSelect } from "../ch/query"
 import type { ColumnDefs } from "../ch/types"
-import { Database, TransactionOpen } from "./database"
+import { clientOf, Database, TransactionOpen } from "./database"
 import { chunks, keyBatches, keyIn } from "./key-list"
 import type { DatabaseError } from "./errors"
 
@@ -78,13 +79,15 @@ const idOf = (value: object | undefined): number => {
 	return id
 }
 
-const contextKey = (context: Context.Context<never>, params: object): ReadonlyArray<unknown> => {
-	const client = Context.getOrUndefined(context, SqlClient.SqlClient)
-	const connection = client === undefined ? undefined : Context.getOrUndefined(context, client.transactionService)
+/** Equal for lookups that may share a statement, `undefined` when nobody can tell which transaction this one is in. */
+const contextKey = (context: Context.Context<never>, params: object): ReadonlyArray<unknown> | undefined => {
+	const database = Context.getOrUndefined(context, Database)
+	const client = clientOf(database)
+	if (client === undefined) return undefined
 	return [
-		idOf(Context.getOrUndefined(context, Database)),
+		idOf(database),
 		idOf(Context.getOrUndefined(context, TransactionOpen)),
-		idOf(connection),
+		idOf(Context.getOrUndefined(context, client.transactionService)),
 		params,
 	]
 }
@@ -95,6 +98,8 @@ const resolverFor = (query: CHQuery<any, any, any, any, any>, key: string) => {
 	return RequestResolver.makeWith<LookupRequest>({
 		batchKey: (entry) => {
 			const value = contextKey(entry.context as Context.Context<never>, entry.request.params)
+			// Sent alone. Effect asks for the key again to cancel a lookup, so it must be the same one.
+			if (value === undefined) return entry
 			const found = MutableHashMap.get(keys, value)
 			if (found._tag === "Some") return found.value
 			const stable = { value }
@@ -105,7 +110,7 @@ const resolverFor = (query: CHQuery<any, any, any, any, any>, key: string) => {
 		collectWhile: () => true,
 		runAll: (entries: NonEmptyArray<Request.Entry<LookupRequest>>, batchKey) =>
 			Effect.gen(function* () {
-				MutableHashMap.remove(keys, (batchKey as { value: ReadonlyArray<unknown> }).value)
+				if (batchKey !== entries[0]) MutableHashMap.remove(keys, (batchKey as { value: ReadonlyArray<unknown> }).value)
 				const state = query._state
 				if (state.limitValue !== undefined || state.offsetValue !== undefined) {
 					return yield* new QueryBuilderError({

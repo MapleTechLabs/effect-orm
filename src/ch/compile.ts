@@ -8,7 +8,7 @@
 // 4. Assembling into SqlQuery and calling the existing compileQuery()
 
 import { compiled, compiledUnsafe, fail } from "./failure"
-import { CHFloatResult, CHNumber, columnSqlName, custom, dateTime, dateTime64, type CHType, type ColumnDefs } from "./types"
+import { CHDateTimeFromString, CHDateTimeParam, CHFloatResult, CHNumber, columnSqlName, custom, dateTime, dateTime64, type CHType, type ColumnDefs } from "./types"
 import type { CHQuery, CHQueryState, ColumnAccessor, NeedsSelect } from "./query"
 import type { CHUnionQuery } from "./union"
 import { isExcludedSet, isInsert, type AnyInsert, type CHInsert, type ConflictClause, type ConflictTarget, type ExcludedSet } from "./insert"
@@ -37,7 +37,7 @@ import { mergeResultSchemas, schemaOf, withoutNull } from "./define-fn"
 import { notNullFactsOf } from "./facts"
 import { encodeValue, isSensitive, sqlLiteral, valueEncoder } from "./literal"
 import { checkedLiteral, clickhouseDialect, currentDialect, withDialect, type Dialect } from "./dialect"
-import { Context, Effect, Option, Schema } from "effect"
+import { Context, Effect, Option, Schema, SchemaGetter } from "effect"
 import { fiberLocal } from "../sql/fiber-local"
 import { QueryBuilderDefect, QueryBuilderError } from "./errors"
 import { withSubqueryCompiler } from "./subquery-context"
@@ -1438,8 +1438,27 @@ function synthesizeColumns(exprs: Record<string, unknown>): ColumnDefs {
 	return synthesized
 }
 
+/**
+ * The values a column read from `param.dateTime` compares with. ClickHouse's
+ * `DateTime` is whole seconds; another dialect writes a `Date` or `DateTime.Utc`
+ * as it writes the param. Text is the caller's own form and stays as given.
+ */
+function paramDateTimeLiteral(): Schema.Codec<any, any> {
+	const own = currentDialect().paramCodecs?.dateTime
+	if (own === undefined) return dateTime.literalSchema
+	// Where timestamps compare as text, `00:00:00.000` would not equal a stored `00:00:00`.
+	const written = Schema.String.pipe(
+		Schema.decodeTo(own as Schema.Codec<any, string>, {
+			decode: SchemaGetter.passthrough(),
+			encode: SchemaGetter.transform((text: string) => text.replace(/\.000$/, "")),
+		}),
+	)
+	return Schema.Union([CHDateTimeFromString, written, dateTime.literalSchema])
+}
+
 /** Built-in DateTime expressions accept the same comparison values as columns. */
 function derivedLiteralSchema(schema: Schema.Codec<any, any>): Schema.Codec<any, any> {
+	if (schema.ast === CHDateTimeParam.ast) return paramDateTimeLiteral()
 	if (schema.ast === dateTime.schema.ast) return dateTime.literalSchema
 	if (schema.ast === dateTime64.schema.ast) return dateTime64.literalSchema
 	// Preserve custom outer transformations; only unwrap a plain union.
@@ -2405,6 +2424,10 @@ const insertSelectSource = (
 			message: `insertInto(${table.name}): the query does not select ${unselected.join(", ")}, which ${unselected.length === 1 ? "has" : "have"} a client default (defaultFn / onUpdate) that INSERT ... SELECT cannot run; select the column`,
 		}), undefined)
 	}
+	const omitted = (table.undefinedDefaults ?? []).filter((column) => !columns.includes(column))
+	if (omitted.length > 0) {
+		fail(new QueryBuilderDefect({ message: undefinedDefaultsMessage(`insertInto(${table.name})`, omitted) }), undefined)
+	}
 	const inner = isUnion
 		? compileUnionInner(query as CHUnionQuery<any>, values, { nested: true })
 		: compileInner(query as CHQuery<any, any, any, any>, values, { skipFormat: true, nested: true })
@@ -2451,6 +2474,13 @@ function compileInsert(insert: CHInsert<any, any, any, any>, params: Record<stri
 	const unfilled = rows?.flatMap((row, index) => missingClientDefaults(table.clientDefaults?.insert, row).map((column) => `${column} in row ${index}`))
 	if (unfilled !== undefined && unfilled.length > 0) {
 		return fail(new QueryBuilderDefect({ message: clientDefaultsMessage(where, "insert", unfilled) }), failedQuery<any, undefined>())
+	}
+	const undefinedDefaults = table.undefinedDefaults
+	if (rows !== undefined && undefinedDefaults !== undefined) {
+		const omitted = rows.flatMap((row, index) =>
+			undefinedDefaults.filter((column) => row[column] === undefined).map((column) => `${column} in row ${index}`),
+		)
+		if (omitted.length > 0) return fail(new QueryBuilderDefect({ message: undefinedDefaultsMessage(where, omitted) }), failedQuery<any, undefined>())
 	}
 	const dialect = currentDialect()
 	const writer = valueCells(table, params, where)
@@ -2603,6 +2633,9 @@ const missingClientDefaults = (
 	defaults: Readonly<Record<string, unknown>> | undefined,
 	record: Readonly<Record<string, unknown>>,
 ): ReadonlyArray<string> => (defaults === undefined ? [] : Object.keys(defaults).filter((column) => record[column] === undefined))
+
+const undefinedDefaultsMessage = (where: string, columns: ReadonlyArray<string>): string =>
+	`${where}: ${columns.join(", ")} left out, but the column's default is undefined, so ClickHouse would store the type's empty value; write the column, or give its definition a default`
 
 const clientDefaultsMessage = (where: string, kind: "insert" | "update", columns: ReadonlyArray<string>): string =>
 	`${where}: ${columns.join(", ")} ${columns.length === 1 ? "has" : "have"} a client default (defaultFn / onUpdate) that has not run; run the ${kind} with Database.run, or pass it through fillDefaults before compile`
