@@ -77,6 +77,13 @@ const checkHash = (migration: LoadedMigration, applied: AppliedRow, strict: bool
 	return strict ? Effect.fail(error) : Effect.logWarning(error.message)
 }
 
+// How long a lease may take to show up in another run's read: on a replicated
+// table an insert is acknowledged before other sessions see it.
+const LEASE_SETTLE_MS = 100
+
+// The real clock, so a migration inside a test with Effect's TestClock does not hang.
+const leaseSettled = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, LEASE_SETTLE_MS)))
+
 const acquireLease = (owner: string, seconds: number) =>
 	Effect.gen(function* () {
 		const others = (yield* readLiveLeases).filter((lease) => lease.owner !== owner)
@@ -90,6 +97,8 @@ const acquireLease = (owner: string, seconds: number) =>
 		}
 		yield* writeLease(owner, seconds)
 		// Two runs that both saw no lease: the older write wins, the other backs off.
+		// Each waits first, so that both see both leases.
+		yield* leaseSettled
 		const first = (yield* readLiveLeases)[0]
 		if (first !== undefined && first.owner !== owner) {
 			yield* writeLease(owner, 0)
