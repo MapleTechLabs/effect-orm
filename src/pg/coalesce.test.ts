@@ -87,6 +87,37 @@ describe("coalesce", () => {
 		expect(decode(PG.coalesce(PG.rawExpr("x", own), PG.param.of(own, "value")), "a")).toEqual(Result.succeed("A"))
 	})
 
+	it("knows its type without NULL when a fallback of no known type ends a nested coalesce", () => {
+		const nullable = () => typed(PG.nullable(PG.timestamptz).schema)
+		const ended = PG.coalesce(PG.coalesce(nullable(), nullable()), PG.untypedExpr<DateTime.Utc>("now()"))
+		expect(decode(ended, "2026-01-01T00:00:00Z")).toEqual(Result.succeed(DateTime.makeUnsafe("2026-01-01T00:00:00Z")))
+		expect(Result.isFailure(decode(ended, null))).toBe(true)
+	})
+
+	it("keeps a check on the first argument's nullable codec", () => {
+		const checked = Schema.NullOr(Schema.String).check(Schema.makeFilter((value) => value === null || value === "ok"))
+		const either = PG.coalesce(typed(checked), typed(Schema.Literal("fallback")))
+		expect(["ok", "fallback", "bad", null].map((value) => Result.isSuccess(decode(either, value)))).toEqual([true, true, false, false])
+		// Also when the coalesce around it takes NULL out of the fallback.
+		const nested = PG.coalesce(PG.coalesce(typed(checked), typed(Schema.NullOr(Schema.Literal("fallback")))), PG.untypedExpr<string>("x"))
+		expect(["ok", "fallback", "bad", null].map((value) => Result.isSuccess(decode(nested, value)))).toEqual([true, true, false, false])
+	})
+
+	it.effect("takes a first argument whose codec decodes asynchronously", () =>
+		Effect.gen(function* () {
+			// It takes any value, NULL included, so asking it about NULL starts it.
+			const slow = Schema.Unknown.pipe(
+				Schema.decodeTo(Schema.String, {
+					decode: SchemaGetter.transformEffect((value: unknown) => Effect.promise(() => Promise.resolve(String(value).toUpperCase()))),
+					encode: SchemaGetter.transform((value: string): unknown => value.toLowerCase()),
+				}),
+			)
+			const read = Schema.decodeUnknownEffect(PG.coalesce(typed(slow), typed(Schema.Finite)).schema!)
+			expect([yield* read("a"), yield* read(1)]).toEqual(["A", 1])
+			expect(Result.isFailure(yield* Effect.result(read(null)))).toBe(true)
+		}),
+	)
+
 	it("uses the one codec it has when the other argument has none", () => {
 		expect(decode(PG.coalesce(PG.untypedExpr<number>("x"), PG.lit(1)), 1)).toEqual(Result.succeed(1))
 		expect(decode(PG.coalesce(typed(PG.nullable(PG.int4).schema), PG.untypedExpr<unknown>("x")), 1)).toEqual(Result.succeed(1))

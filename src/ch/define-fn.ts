@@ -16,8 +16,8 @@ import type { CHType } from "./types"
 export const schemaOf = <T>(expr: unknown): Schema.Codec<T, unknown> | undefined =>
 	(expr as { readonly schema?: Schema.Codec<T, unknown> } | null | undefined)?.schema
 
-/** The element schema of each union {@link eitherOf} made of two arrays. */
-const elementOfEither = new WeakMap<SchemaAST.AST, Schema.Codec<any, unknown>>()
+/** The two schemas of each union {@link eitherOf} made, for the rules below that take a schema apart. */
+const halvesOfEither = new WeakMap<SchemaAST.AST, readonly [Schema.Codec<any, unknown>, Schema.Codec<any, unknown>]>()
 
 /**
  * The element schema of an array schema, for functions that unnest.
@@ -31,7 +31,12 @@ export const elementSchema = <T>(
 ): Schema.Codec<T, unknown> | undefined => {
 	const ast = schema?.ast
 	if (ast === undefined) return undefined
-	if (ast._tag !== "Arrays") return elementOfEither.get(ast)
+	const halves = halvesOfEither.get(ast)
+	if (halves !== undefined) {
+		const [element, other] = [elementSchema<T>(halves[0]), elementSchema<T>(halves[1])]
+		return element === undefined || other === undefined ? element : eitherOf(element, other)
+	}
+	if (ast._tag !== "Arrays") return undefined
 	const rest = ast.rest[0]
 	return rest === undefined ? undefined : (Schema.make(rest) as Schema.Codec<T, unknown>)
 }
@@ -78,6 +83,12 @@ export const withoutNull = <T>(
 ): Schema.Codec<T, unknown> | undefined => {
 	const ast = schema?.ast
 	if (ast?._tag !== "Union") return undefined
+	const halves = halvesOfEither.get(ast)
+	if (halves !== undefined) {
+		// A second half with an encoding is one that fallbackThenFirst keeps NULL from.
+		const [first, second] = [withoutNull<T>(halves[0]), halves[1].ast.encoding === undefined ? withoutNull<T>(halves[1]) : undefined]
+		return first === undefined && second === undefined ? undefined : eitherOf<T>(first ?? halves[0], second ?? halves[1])
+	}
 	const rest = ast.types.filter((type) => type._tag !== "Null")
 	if (rest.length === ast.types.length || rest.length === 0) return undefined
 	const members = rest.map((type) => Schema.make(type))
@@ -219,24 +230,23 @@ export const fallbackThenFirst = <A>(
 	fallback: Schema.Codec<A, unknown> | undefined,
 ): Schema.Codec<A, unknown> | undefined => {
 	if (first === undefined || fallback === undefined) return fallback
-	// A codec that transforms NULL itself has no member to take out.
-	const present = ((first.ast.encoding === undefined ? withoutNull(first) : undefined) ?? first) as Schema.Codec<A, unknown>
+	// A codec that transforms NULL itself has no member to take out, and one with a check of its own would lose it.
+	const plain = first.ast.encoding === undefined && first.ast.checks === undefined
+	const present = ((plain ? withoutNull(first) : undefined) ?? first) as Schema.Codec<A, unknown>
 	if (present.ast === fallback.ast) return fallback
-	const rest = acceptsSqlNull(present)
+	// A codec that decodes asynchronously cannot be asked here, so NULL is kept from it as well.
+	const takesNull = Result.getOrElse(Result.try(() => acceptsSqlNull(present)), () => true)
+	const rest = takesNull
 		? Schema.Unknown.check(Schema.makeFilter((value) => value !== null)).pipe(Schema.decodeTo(present))
 		: present
 	return eitherOf(fallback, rest)
 }
 
-/** A union that reads as `first`, then as `second`, down to the elements of arrays of arrays. */
+/** A union that reads as `first`, then as `second`. */
 const eitherOf = <A>(first: Schema.Codec<A, unknown>, second: Schema.Codec<A, unknown>): Schema.Codec<A, unknown> => {
 	if (first.ast === second.ast) return first
 	const either = Schema.Union([first, second])
-	const element = elementSchema(first as unknown as Schema.Codec<ReadonlyArray<unknown>, unknown>)
-	if (element !== undefined) {
-		const other = elementSchema(second as unknown as Schema.Codec<ReadonlyArray<unknown>, unknown>)
-		elementOfEither.set(either.ast, other === undefined ? element : eitherOf(element, other))
-	}
+	halvesOfEither.set(either.ast, [first, second])
 	return either
 }
 
