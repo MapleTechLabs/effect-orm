@@ -191,13 +191,19 @@ const NEVER_SENT = new Set<unknown>(["ECONNREFUSED", "ConnectionRefused", "ENOTF
  */
 const knownNotToHaveRun = (error: MigrateSqlError): boolean => {
 	let current: unknown = error
+	let answered = false
+	let labelled = false
 	for (let depth = 0; depth < 8 && typeof current === "object" && current !== null; depth++) {
 		// An aborted fetch: its numeric `code` is the DOM's, not the server's.
 		if (current instanceof DOMException) return false
 		if ("code" in current && NEVER_SENT.has(current.code)) return true
+		// Behind a text `reason` the error is from a layer of the application's own, where a
+		// number can be a gateway's status (504). ClickHouse's client keeps its code as a string.
+		if ("code" in current && !(labelled && typeof current.code === "number") && errorCodeOf({ code: current.code }) !== undefined) answered = true
+		if ("reason" in current && typeof current.reason !== "object") labelled = true
 		current = innerError(current)
 	}
-	return errorCodeOf(error) !== undefined || /\bCode: \d+|DB::Exception/.test(error.message)
+	return answered || /\bCode: \d+|DB::Exception/.test(error.message)
 }
 
 /**
