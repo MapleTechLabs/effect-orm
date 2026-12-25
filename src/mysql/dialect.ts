@@ -106,6 +106,7 @@ export const mysqlDialect: Dialect<"mysql"> = {
 	fractionComparableIntegers: INTEGERS,
 	// A JSON column compared with a bound string compares a JSON string.
 	comparisonCast: (sqlType) => (sqlType === "json" ? "JSON" : undefined),
+	keysetRowSeek: false,
 	concat: (parts) => `CONCAT(${parts.join(", ")})`,
 	quoteIdent: (name) => `\`${name.replace(/`/g, "``")}\``,
 	quoteString,

@@ -110,16 +110,17 @@ const hasWindow = (exprs: ReadonlyArray<unknown>): boolean => {
 
 /**
  * The rows after `values` in the order of `exprs`. With one direction it is a
- * row comparison, `(a, b) > (x, y)`, which both dialects compare in order and
- * Postgres serves from an index on `(a, b)`. With mixed directions, or two
- * equal values (which share a bound param), it is
- * `a >= x AND (a > x OR (a = x AND b < y))`: the leading bound keeps the seek
- * on the index's first column.
+ * row comparison, `(a, b) > (x, y)`, which Postgres and SQLite serve from an
+ * index on `(a, b)`. With mixed directions, two equal values (which share a
+ * bound param), or a dialect that does not seek with a row comparison
+ * (`rowSeek`), it is `a >= x AND (a > x OR (a = x AND b < y))`: the leading
+ * bound keeps the seek on the index's first column.
  */
 const seek = (
 	exprs: ReadonlyArray<Expr<any, any>>,
 	directions: ReadonlyArray<KeysetDirection>,
 	values: ReadonlyArray<unknown>,
+	rowSeek: boolean,
 ): Condition => {
 	if (exprs.length === 1) return after(exprs[0]!, directions[0]!, values[0])
 	// Equal values bind one shared param, and Postgres cannot type `($1, $1)` against keys of
@@ -127,7 +128,7 @@ const seek = (
 	// each key on its own, where a shared param is fine.
 	const plain = values.filter((value) => !isExprLike(value)).map((value) => JSON.stringify(value))
 	const distinct = new Set(plain).size === plain.length
-	if (distinct && directions.every((direction) => direction === directions[0])) {
+	if (rowSeek && distinct && directions.every((direction) => direction === directions[0])) {
 		return makeCond(
 			known(() => {
 				const left = exprs.map((expr) => compile(expr.toFragment())).join(", ")
@@ -233,7 +234,7 @@ export const paginate = <Q extends CHQuery<any, any, any, any>, const Given exte
 		const directions = orderBy.map(([, direction]) => direction)
 		const values = from === undefined ? undefined : from.v.map((value, i) => (exact[i] ? textLiteral(value as string) : value))
 		const paged = keyed
-			.where(($: any) => [values === undefined ? undefined : seek(keyExprs($), directions, values)])
+			.where(($: any) => [values === undefined ? undefined : seek(keyExprs($), directions, values, db.dialect.keysetRowSeek !== false)])
 			.orderBy(($: any) => keyExprs($).map((expr, i) => [expr, directions[i]!] as const))
 			.limit(options.limit + 1)
 

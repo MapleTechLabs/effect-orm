@@ -251,6 +251,13 @@ export interface Dialect<Functions extends string = string> extends Omit<SqlSynt
 	 * type of the dialect stops at milliseconds).
 	 */
 	readonly keysetText?: (sql: string) => string
+	/**
+	 * `false` where the database compares `(a, b) > (x, y)` correctly but does
+	 * not seek an index with it: MySQL and MariaDB read every row before the
+	 * cursor. `paginate` then compares key by key. Absent: the row comparison
+	 * seeks.
+	 */
+	readonly keysetRowSeek?: boolean
 }
 
 /** ClickHouse, with params written into the SQL as literals. The default. */
