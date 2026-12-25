@@ -499,9 +499,11 @@ statement (`batchStatementRefused`); an array that is not a tuple is checked by 
 Each write runs its client defaults first.
 
 On Postgres with `@effect/sql-pg` 4.2 or later the statements are sent together: `BEGIN`, one
-round trip for all of them, `COMMIT`. A batch of only queries built with the builder, outside a
-transaction, is that one round trip alone. With an earlier version or another client, each statement is a round trip of
-its own.
+round trip for all of them, `COMMIT`. A batch of only queries, outside a transaction, is that one
+round trip alone. A query counts as one here only when it surely writes nothing: it is built with
+the builder, and its SQL calls no function but common built-in ones. Anything else keeps its
+`BEGIN` and `COMMIT`, so a row that does not decode still rolls back what the batch wrote. With an
+earlier version or another client, each statement is a round trip of its own.
 
 Statements sent together, on D1 or Postgres, are one client span (`db.operation.name` `BATCH`),
 and a `DatabaseError` carries the SQL of all of them. `observeExit` hears of each statement: its
@@ -524,7 +526,7 @@ sent together. Make a write depend on data with a condition inside the statement
 (`insertInto(t).select(selectNoFrom(…).where(…))`).
 
 _(Backed by `src/sqlite/query-features.test.ts > batch`, `src/sqlite/d1.test.ts` and
-`src/database/batch-one-trip.test.ts`.)_
+`src/database/batch-one-trip.test.ts` and `src/database/read-only.test.ts`.)_
 
 ## Batching lookups
 

@@ -91,6 +91,17 @@ layer(pgliteLayer(), { excludeTestServices: true })("batch in one round trip", (
 		}),
 	)
 
+	it.effect("keeps a built query in a transaction when SQL inside it may write", () =>
+		Effect.gen(function* () {
+			const { db, trips, values } = yield* setup("pg")
+			const writes = PG.from(Items).select("id").withCTE("changed", "UPDATE items SET n = 11 WHERE id = 1 RETURNING id")
+			const undecodable = yield* Effect.flip(db.batch([writes, PG.from(Mistyped).select("n")]))
+			expect(undecodable._tag).toContain("CompiledQueryDecodeError")
+			expect(trips).toEqual(["transaction", ["WITH", "SELECT"]])
+			expect(yield* values).toEqual([10, 20])
+		}),
+	)
+
 	it.effect("keeps an open transaction usable after a failed batch, reads included", () =>
 		Effect.gen(function* () {
 			const { db, trips, values } = yield* setup("pg")
