@@ -10,6 +10,9 @@
 import { readFileSync, existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import freshBuild from "./fresh-build.mjs"
+
+freshBuild()
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 // The entries package.json exports, as their built files are named.

@@ -78,12 +78,13 @@ const same = (a: unknown, b: unknown): boolean => canonicalJson(a) === canonical
 const opOrder: Record<MigrationOp["op"], number> = {
 	drop_view: 0,
 	drop_index: 1,
-	drop_column: 2,
-	drop_table: 3,
-	create_table: 4,
-	add_column: 5,
-	modify_column: 6,
-	modify_ttl: 7,
+	drop_table: 2,
+	create_table: 3,
+	add_column: 4,
+	modify_column: 5,
+	modify_ttl: 6,
+	// ClickHouse refuses to drop a column a default or the TTL still reads, so both change first.
+	drop_column: 7,
 	modify_settings: 8,
 	modify_comment: 9,
 	add_index: 10,
@@ -162,13 +163,11 @@ export const diffSchemas = (
 				ops.push({ op: "modify_column", from: old, to: column })
 			}
 		})
-		for (const column of beforeColumns) {
-			if (!afterNames.has(column.name)) {
-				confirm(
-					{ type: "confirm_data_loss", kind: "column", entity: `${after.name}.${column.name}` },
-					{ op: "drop_column", table: after.name, name: column.name },
-				)
-			}
+		for (const column of dropOrder(beforeColumns.filter((c) => !afterNames.has(c.name)))) {
+			confirm(
+				{ type: "confirm_data_loss", kind: "column", entity: `${after.name}.${column.name}` },
+				{ op: "drop_column", table: after.name, name: column.name },
+			)
 		}
 
 		const beforeIndexes = new Map(indexesOf(prevIndexes, after.name).map((i) => [i.name, i]))
@@ -203,6 +202,22 @@ export const diffSchemas = (
 		missingHints,
 		unsupported,
 	}
+}
+
+/** Whether a column's expression names another column: as a word of its own, not in a string or as a function. */
+const reads = (column: ColumnEntity, name: string): boolean =>
+	column.default !== null &&
+	new RegExp(`(?<!\\w)${name.replace(/[^\w]/g, "\\$&")}(?!\\w|\\s*\\()`).test(column.default.expr.replace(/'(?:[^'\\]|\\.|'')*'/gs, "''"))
+
+/** Dropped columns, each before the columns its expression reads; ClickHouse refuses the other order. */
+const dropOrder = (dropped: ReadonlyArray<ColumnEntity>): ReadonlyArray<ColumnEntity> => {
+	const left = [...dropped]
+	const out: Array<ColumnEntity> = []
+	while (left.length > 0) {
+		const free = left.findIndex((c) => !left.some((other) => other !== c && reads(other, c.name)))
+		out.push(...left.splice(Math.max(free, 0), 1))
+	}
+	return out
 }
 
 const diffTable = (

@@ -9,10 +9,11 @@ import { endpoint } from "./clickhouse-support"
 const user = process.env.EFFECT_ORM_CLICKHOUSE_USER ?? "default"
 const password = process.env.EFFECT_ORM_CLICKHOUSE_PASSWORD ?? ""
 
-const client = (database: string) => ClickhouseClient.layer({ url: endpoint!, username: user, password, database })
+const client = (database: string, requestTimeout?: number) =>
+	ClickhouseClient.layer({ url: endpoint!, username: user, password, database, ...(requestTimeout === undefined ? {} : { request_timeout: requestTimeout }) })
 
 /** A fresh database per test, dropped afterwards. */
-const withDatabase = <A, E>(body: Effect.Effect<A, E, Migrate.MigrationDriver | ClickhouseClient.ClickhouseClient>) =>
+const withDatabase = <A, E>(body: Effect.Effect<A, E, Migrate.MigrationDriver | ClickhouseClient.ClickhouseClient>, requestTimeout?: number) =>
 	Effect.gen(function* () {
 		const database = `eo_migrate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`
 		const admin = yield* ClickhouseClient.ClickhouseClient
@@ -25,7 +26,7 @@ const withDatabase = <A, E>(body: Effect.Effect<A, E, Migrate.MigrationDriver | 
 					return Migrate.fromSqlClient(sql, { command: sql.asCommand })
 				}),
 			),
-			client(database),
+			client(database, requestTimeout),
 		)
 		return yield* body.pipe(
 			Effect.provide(scoped),
@@ -157,6 +158,35 @@ describe("migrate", () => {
 			)
 		})
 
+		it("does not repeat a backfill the client timed out on", async () => {
+			await Effect.runPromise(
+				withDatabase(
+					Effect.gen(function* () {
+						const sql = yield* ClickhouseClient.ClickhouseClient
+						yield* sql.asCommand(sql.unsafe("CREATE TABLE copied (n UInt64) ENGINE = MergeTree ORDER BY n"))
+						const migrations = yield* Migrate.fromRecord({
+							"20261003000000_copy": {
+								kind: "sql",
+								// Four seconds on the server, for a client that waits two.
+								migration: "INSERT INTO copied SELECT number + sleepEachRow(1) FROM numbers(4) SETTINGS max_block_size = 1, function_sleep_max_microseconds_per_block = 10000000",
+							},
+						})
+						expect(String(yield* Effect.exit(Migrate.run({ migrations })))).toContain("MigrateStepFailed")
+						expect((yield* Migrate.status(migrations)).map((s) => s.state)).toEqual(["uncertain"])
+						yield* Effect.sleep("4 seconds")
+						expect(String(yield* Effect.exit(Migrate.run({ migrations })))).toContain("MigrateStepUncertain")
+						yield* Effect.sleep("4 seconds")
+						const rows = yield* sql.unsafe<{ c: string }>("SELECT count() AS c FROM copied")
+						expect(Number(rows[0]?.c)).toBe(4)
+
+						yield* Migrate.resolveStep({ migration: migrations[0]!, step: "0", outcome: "ran" })
+						expect(yield* Migrate.run({ migrations })).toEqual([{ name: "20261003000000_copy", steps: 1, resumedSteps: 1 }])
+					}),
+					2_000,
+				),
+			)
+		}, 30_000)
+
 		it("refuses to resume a partial migration edited above the failed statement", async () => {
 			await Effect.runPromise(
 				withDatabase(
@@ -206,6 +236,62 @@ describe("migrate", () => {
 						expect(yield* Migrate.run({ migrations })).toEqual([{ name: "20261003000000_hand", steps: 2, resumedSteps: 2 }])
 						const rows = yield* sql.unsafe<{ c: string }>("SELECT count() AS c FROM counts")
 						expect(Number(rows[0]?.c)).toBe(1)
+					}),
+				),
+			)
+		})
+
+		it("drops a column that the old TTL, a default or another dropped column reads", async () => {
+			await Effect.runPromise(
+				withDatabase(
+					Effect.gen(function* () {
+						const readings = (columns: Record<string, unknown>, ttl: string) =>
+							CH.table("readings", { columns: { id: CH.string, at: CH.dateTime, ...columns }, engine: CH.engine.mergeTree(), orderBy: ["id"], ttl } as never) as unknown as S.SchemaObject
+						const before = readings(
+							{
+								expires: CH.dateTime,
+								// Reads `length`, which is declared after it.
+								tag: CH.column(CH.string, { materialized: "concat(toString(length), 'x')" }),
+								raw: CH.string,
+								label: CH.column(CH.string, { defaultExpr: "upper(raw)" }),
+								length: CH.column(CH.uint64, { materialized: "length(raw)" }),
+							},
+							"expires + toIntervalDay(1)",
+						)
+						const after = readings({ label: CH.column(CH.string, { defaultExpr: "upper(id)" }) }, "at + toIntervalDay(1)")
+						const from = yield* S.entitiesOf([before])
+						const to = yield* S.entitiesOf([after])
+						const { ops } = S.diffSchemas(from, to, S.diffSchemas(from, to).missingHints)
+						const sql = yield* ClickhouseClient.ClickhouseClient
+						for (const statement of [...S.renderSchema(from), ...ops.flatMap((op) => S.renderOp(op))]) yield* sql.asCommand(sql.unsafe(statement))
+						const columns = yield* sql.unsafe<{ name: string; default_expression: string }>(
+							"SELECT name, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 'readings' ORDER BY position",
+						)
+						expect(columns.map((c) => [c.name, c.default_expression])).toEqual([["id", ""], ["at", ""], ["label", "upper(id)"]])
+					}),
+				),
+			)
+		})
+
+		it("makes a MATERIALIZED or an ALIAS column a plain one", async () => {
+			await Effect.runPromise(
+				withDatabase(
+					Effect.gen(function* () {
+						const names = (computed: boolean) =>
+							CH.table("names", {
+								columns: {
+									id: CH.string,
+									upper: computed ? CH.column(CH.string, { materialized: "upper(id)" }) : CH.string,
+									lower: computed ? CH.column(CH.string, { alias: "lower(id)" }) : CH.string,
+								},
+								engine: CH.engine.mergeTree(),
+								orderBy: ["id"],
+							})
+						const first = yield* generated([], [names(true)], [S.ORIGIN_ID])
+						const second = yield* generated(first.entities, [names(false)], [first.snapshot.id])
+						const migrations = yield* Migrate.fromRecord({ "20261003000000_init": first.input, "20261003000100_plain": second.input })
+						yield* Migrate.run({ migrations })
+						expect((yield* Migrate.verify(migrations)).drift).toEqual([])
 					}),
 				),
 			)

@@ -158,6 +158,7 @@ it.each(rebuilds)("rebuilds the table for %s, keeps its rows and recreates its i
 	expect(second.plan[0]!.sql).toEqual([
 		expect.stringMatching(/^CREATE TABLE "__effect_orm_rebuild_guard_links"/),
 		expect.stringContaining("pragma_foreign_key_list"),
+		expect.stringContaining("s.type = 'trigger'"),
 		'DROP TABLE "__effect_orm_rebuild_guard_links"',
 		"PRAGMA foreign_keys=OFF",
 		expect.stringMatching(/^CREATE TABLE "__new_links" \(/),

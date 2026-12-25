@@ -69,6 +69,13 @@ export interface DialectClauses {
 	readonly parenthesizeUnionBranches: boolean
 	/** SQLite preserves branch-local ORDER BY/LIMIT by selecting from each branch. */
 	readonly wrapUnionBranches?: boolean
+	/**
+	 * Whether a union's `ORDER BY … LIMIT` is also written into its whole-table branches (see
+	 * `limitedBranches`). MySQL and MariaDB read every row of every branch into a
+	 * temporary table before they sort and cut it. Absent: the database stops
+	 * early by itself.
+	 */
+	readonly limitUnionBranches?: boolean
 	/** The LIMIT written before an OFFSET when the caller gave none, where
 	 *  OFFSET needs one: `-1` for SQLite, the largest row count for MySQL. */
 	readonly limitForOffset?: string
