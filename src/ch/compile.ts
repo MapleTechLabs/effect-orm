@@ -1900,8 +1900,9 @@ const sensitiveLiterals = fiberLocal(
 	}),
 )
 
-/** JSON has no bigint; as an object it equals no string or number. */
-const bigintAsObject = (_: string, value: unknown): unknown => (typeof value === "bigint" ? { bigint: String(value) } : value)
+/** Tells apart what JSON has no word for (a bigint, NaN, an infinity) from the text and null it would write. */
+const tagged = (_: string, value: unknown): unknown =>
+	typeof value === "string" ? `s${value}` : typeof value === "bigint" || (typeof value === "number" && !Number.isFinite(value)) ? `n${value}` : value
 
 /**
  * Run a compile with its literal values bound, on a dialect that binds params:
@@ -1915,18 +1916,25 @@ function withBoundLiterals<A>(dialect: Dialect, body: () => A): A {
 	if (dialect.params._tag !== "bind" || activeLiteralBinder() !== undefined) return body()
 	const values = new Map<string, { readonly wire: unknown }>()
 	const names = new Map<string, string>()
+	// By value alone: a secret stays one in every param that holds it.
+	const holders = new Map<string, { readonly names: Set<string>; sensitive: boolean }>()
 	return boundLiterals.with(values, () =>
 		sensitiveLiterals.with(new Set(), () =>
 			withLiteralBinder((wire, sensitive, type = "") => {
-				const key = `${type}\0${typeof wire}\0${JSON.stringify(wire, bigintAsObject)}`
+				const text = `${typeof wire}\0${JSON.stringify(wire, tagged)}`
+				const key = `${type}\0${text}`
 				let name = names.get(key)
 				if (name === undefined) {
 					name = `${LITERAL_PARAM}${names.size}`
 					names.set(key, name)
 					values.set(name, { wire })
 				}
-				// One value given both ways is one param: it is sensitive.
-				if (sensitive === true) sensitiveLiterals.get()?.add(name)
+				// One value given both ways is sensitive, for whichever column and in either order.
+				const holder = holders.get(text) ?? { names: new Set<string>(), sensitive: false }
+				holders.set(text, holder)
+				holder.names.add(name)
+				holder.sensitive ||= sensitive === true
+				if (holder.sensitive) for (const held of holder.names) sensitiveLiterals.get()?.add(held)
 				return compileSqlFragment(param.of(insertWireValue, name).toFragment())
 			}, body),
 		),
