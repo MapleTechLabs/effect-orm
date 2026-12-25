@@ -389,6 +389,13 @@ const keyMatch = (parent: AnyTable, target: AnyTable, relation: Relation, rows: 
 }
 
 /**
+ * The most keys in one statement of a dialect without a bound-value limit. The
+ * keys are passed as arguments (`in_(...keys)`), and a call with some 100,000
+ * of them overflows the stack.
+ */
+const MAX_KEYS = 50_000
+
+/**
  * Run `queryFor` over `keys`, split so each statement fits the dialect's
  * bound-value limit (D1: 100) next to the level's other bindings. Each key
  * lands in one batch, so the rows of one parent and their order are kept.
@@ -399,15 +406,18 @@ const runBatched = <A>(
 	queryFor: (batch: ReadonlyArray<unknown>) => CHQuery<any, any, any, any>,
 ): Effect.Effect<ReadonlyArray<A>, FindError> =>
 	Effect.gen(function* () {
-		let batches: ReadonlyArray<ReadonlyArray<unknown>> = [keys]
 		const limit = db.dialect.params._tag === "bind" ? db.dialect.params.maxParameters : undefined
+		let batches: ReadonlyArray<ReadonlyArray<unknown>> = limit === undefined ? chunks(keys, MAX_KEYS) : [keys]
 		if (limit !== undefined && keys.length > 1) {
 			const one = yield* compileCH(queryFor(keys.slice(0, 1)) as any, undefined, { dialect: db.dialect })
 			const size = Math.max(1, limit - (one.parameters.length - 1))
 			if (keys.length > size) batches = chunks(keys, size)
 		}
 		const out: Array<A> = []
-		for (const batch of batches) out.push(...((yield* db.run(queryFor(batch) as never)) as ReadonlyArray<A>))
+		for (const batch of batches) {
+			// One at a time: `push(...rows)` overflows the stack on a large result.
+			for (const row of (yield* db.run(queryFor(batch) as never)) as ReadonlyArray<A>) out.push(row)
+		}
 		return out
 	})
 
