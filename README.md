@@ -288,7 +288,7 @@ const anyLast = CH.defineFn<[CH.Expr<string>], string>("anyLast", CH.sameAs(0))
 `bun run test` also extracts the named complete Markdown examples, typechecks them against
 the public package exports, and runs the offline examples. Set `CLICKHOUSE_DOCS_LIVE=1` to
 run the client example too, with `CLICKHOUSE_URL`, `CLICKHOUSE_USERNAME`, and
-`CLICKHOUSE_PASSWORD` for its connection. Build the package before running these checks.
+`CLICKHOUSE_PASSWORD` for its connection. These checks build the package first when it is out of date.
 
 Run `bun run build`, `bun run typecheck`, and `bun run test` from this package. Tests include regressions for
 nullable results, UNION column alignment, tenant scoping, custom parameters, and DateTime64 precision.

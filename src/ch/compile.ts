@@ -8,7 +8,7 @@
 // 4. Assembling into SqlQuery and calling the existing compileQuery()
 
 import { compiled, compiledUnsafe, fail } from "./failure"
-import { CHFloatResult, CHNumber, columnSqlName, custom, dateTime, dateTime64, type CHType, type ColumnDefs } from "./types"
+import { CHDateTimeFromString, CHDateTimeParam, CHFloatResult, CHNumber, columnSqlName, custom, dateTime, dateTime64, type CHType, type ColumnDefs } from "./types"
 import type { CHQuery, CHQueryState, ColumnAccessor, NeedsSelect } from "./query"
 import type { CHUnionQuery } from "./union"
 import { isExcludedSet, isInsert, type AnyInsert, type CHInsert, type ConflictClause, type ConflictTarget, type ExcludedSet } from "./insert"
@@ -37,7 +37,7 @@ import { mergeResultSchemas, schemaOf, withoutNull } from "./define-fn"
 import { notNullFactsOf } from "./facts"
 import { encodeValue, isSensitive, sqlLiteral, valueEncoder } from "./literal"
 import { checkedLiteral, clickhouseDialect, currentDialect, withDialect, type Dialect } from "./dialect"
-import { Context, Effect, Option, Schema } from "effect"
+import { Context, Effect, Option, Schema, SchemaGetter } from "effect"
 import { fiberLocal } from "../sql/fiber-local"
 import { QueryBuilderDefect, QueryBuilderError } from "./errors"
 import { withSubqueryCompiler } from "./subquery-context"
@@ -1438,8 +1438,27 @@ function synthesizeColumns(exprs: Record<string, unknown>): ColumnDefs {
 	return synthesized
 }
 
+/**
+ * The values a column read from `param.dateTime` compares with. ClickHouse's
+ * `DateTime` is whole seconds; another dialect writes a `Date` or `DateTime.Utc`
+ * as it writes the param. Text is the caller's own form and stays as given.
+ */
+function paramDateTimeLiteral(): Schema.Codec<any, any> {
+	const own = currentDialect().paramCodecs?.dateTime
+	if (own === undefined) return dateTime.literalSchema
+	// Where timestamps compare as text, `00:00:00.000` would not equal a stored `00:00:00`.
+	const written = Schema.String.pipe(
+		Schema.decodeTo(own as Schema.Codec<any, string>, {
+			decode: SchemaGetter.passthrough(),
+			encode: SchemaGetter.transform((text: string) => text.replace(/\.000$/, "")),
+		}),
+	)
+	return Schema.Union([CHDateTimeFromString, written, dateTime.literalSchema])
+}
+
 /** Built-in DateTime expressions accept the same comparison values as columns. */
 function derivedLiteralSchema(schema: Schema.Codec<any, any>): Schema.Codec<any, any> {
+	if (schema.ast === CHDateTimeParam.ast) return paramDateTimeLiteral()
 	if (schema.ast === dateTime.schema.ast) return dateTime.literalSchema
 	if (schema.ast === dateTime64.schema.ast) return dateTime64.literalSchema
 	// Preserve custom outer transformations; only unwrap a plain union.
@@ -1615,6 +1634,57 @@ function mixedNumberColumns(queries: ReadonlyArray<CHQuery<any, any, any, any>>,
 	return casts
 }
 
+/** Column types MySQL and MariaDB order the same way in a table and in a union of it. */
+const ORDERED_ALIKE = /^(tinyint|smallint|int|int unsigned|bigint|boolean|double|date|datetime\(3\)|decimal\(\d+,\d+\))$/
+
+/**
+ * The declared type an order key is ordered as, or `undefined` when a branch
+ * might order it unlike the union: keys that agree in every branch sort alike
+ * there. Text never does: its collation is not declared, and a column declared
+ * `varchar` may be an ENUM, which its table sorts by position.
+ */
+const orderedAs = (expr: unknown): string | undefined => {
+	if (!isExprLike(expr)) return undefined
+	const type = columnTypeOf(expr as Expr<any>)
+	return type !== undefined && plainColumn(expr.toFragment()) !== undefined && ORDERED_ALIKE.test(type.sql) ? type.sql : undefined
+}
+
+/** The most rows a branch is cut to. A page near a large table's end sorts most of it in the branch and again in the union, slower than once. */
+const MAX_BRANCH_ROWS = 10_000
+
+/**
+ * A union's branches, each cut to the rows its `ORDER BY … LIMIT` can return,
+ * where the dialect does not do that itself: the first `limit + offset` rows of
+ * the union are among the first `limit + offset` of each branch. Only for a
+ * union whose keys every branch orders alike, and only the branches that read
+ * one whole table. A filtered one is left as it is: given a LIMIT, the server
+ * may walk the sort key's index looking for the few rows that match, which is
+ * slower than reading the table, and nothing here knows which index it has.
+ */
+const limitedBranches = (state: CHUnionQuery<any>["_state"]): ReadonlyArray<CHQuery<any, any, any, any>> => {
+	const { queries, outerOrderBySpecs: specs, outerLimitValue: limit, outerOffsetValue: offset = 0 } = state
+	if (currentDialect().clauses.limitUnionBranches !== true || limit == null || specs.length === 0) return queries
+	const rows = limit + offset
+	if (rows > MAX_BRANCH_ROWS || ![limit, offset].every((n) => Number.isSafeInteger(n) && n >= 0)) return queries
+	const alike = specs.every((spec) => {
+		// A malformed spec is reported where the union's own ORDER BY is written.
+		if (!Array.isArray(spec) || (spec[1] !== "asc" && spec[1] !== "desc")) return false
+		const kinds = queries.map((q) => orderedAs(selectExprsOf(q)?.[spec[0]]))
+		return kinds[0] !== undefined && kinds.every((kind) => kind === kinds[0])
+	})
+	if (!alike) return queries
+	return queries.map((q) => {
+		const own = q._state
+		const wholeTable = own.whereFn === undefined && own.typedJoins.length === 0 && !own.fromQuery && !own.fromUnion && own.tableFragment === undefined && own.ctes.length === 0 && !own.noFrom
+		if (!wholeTable || own.limitValue != null || own.offsetValue != null || own.distinct !== undefined || own.groupByKeys.length > 0 || own.havingFn !== undefined) return q
+		const orderByFn = ($: any) => {
+			const selected = selectRecordOf(own, $) ?? {}
+			return specs.map(([alias, direction]) => [selected[alias], direction] as const)
+		}
+		return { ...q, _state: { ...own, orderBySpecs: [], orderByFn, limitValue: rows } }
+	})
+}
+
 function compileUnionInner<Output extends Record<string, any>, Params extends Record<string, any>>(
 	union: CHUnionQuery<Output>,
 	params: Params,
@@ -1640,7 +1710,7 @@ function compileUnionInner<Output extends Record<string, any>, Params extends Re
 	if (state.queries.some((q) => q._state.lock !== undefined)) {
 		return fail(new QueryBuilderDefect({ message: "unionAll: a branch cannot take a row lock; lock in a query over the union instead" }),failedQuery<Output, undefined>())
 	}
-	const subQueries = state.queries.map((q) =>
+	const subQueries = limitedBranches(state).map((q) =>
 		compileInner(q, params, { skipFormat: true, deferParams, nested: true, selectKeys, enclosingCtes }),
 	)
 	const mixedNumbers = mixedNumberColumns(state.queries, selectKeys)
@@ -2405,6 +2475,10 @@ const insertSelectSource = (
 			message: `insertInto(${table.name}): the query does not select ${unselected.join(", ")}, which ${unselected.length === 1 ? "has" : "have"} a client default (defaultFn / onUpdate) that INSERT ... SELECT cannot run; select the column`,
 		}), undefined)
 	}
+	const omitted = (table.undefinedDefaults ?? []).filter((column) => !columns.includes(column))
+	if (omitted.length > 0) {
+		fail(new QueryBuilderDefect({ message: undefinedDefaultsMessage(`insertInto(${table.name})`, omitted) }), undefined)
+	}
 	const inner = isUnion
 		? compileUnionInner(query as CHUnionQuery<any>, values, { nested: true })
 		: compileInner(query as CHQuery<any, any, any, any>, values, { skipFormat: true, nested: true })
@@ -2451,6 +2525,13 @@ function compileInsert(insert: CHInsert<any, any, any, any>, params: Record<stri
 	const unfilled = rows?.flatMap((row, index) => missingClientDefaults(table.clientDefaults?.insert, row).map((column) => `${column} in row ${index}`))
 	if (unfilled !== undefined && unfilled.length > 0) {
 		return fail(new QueryBuilderDefect({ message: clientDefaultsMessage(where, "insert", unfilled) }), failedQuery<any, undefined>())
+	}
+	const undefinedDefaults = table.undefinedDefaults
+	if (rows !== undefined && undefinedDefaults !== undefined) {
+		const omitted = rows.flatMap((row, index) =>
+			undefinedDefaults.filter((column) => row[column] === undefined).map((column) => `${column} in row ${index}`),
+		)
+		if (omitted.length > 0) return fail(new QueryBuilderDefect({ message: undefinedDefaultsMessage(where, omitted) }), failedQuery<any, undefined>())
 	}
 	const dialect = currentDialect()
 	const writer = valueCells(table, params, where)
@@ -2603,6 +2684,9 @@ const missingClientDefaults = (
 	defaults: Readonly<Record<string, unknown>> | undefined,
 	record: Readonly<Record<string, unknown>>,
 ): ReadonlyArray<string> => (defaults === undefined ? [] : Object.keys(defaults).filter((column) => record[column] === undefined))
+
+const undefinedDefaultsMessage = (where: string, columns: ReadonlyArray<string>): string =>
+	`${where}: ${columns.join(", ")} left out, but the column's default is undefined, so ClickHouse would store the type's empty value; write the column, or give its definition a default`
 
 const clientDefaultsMessage = (where: string, kind: "insert" | "update", columns: ReadonlyArray<string>): string =>
 	`${where}: ${columns.join(", ")} ${columns.length === 1 ? "has" : "have"} a client default (defaultFn / onUpdate) that has not run; run the ${kind} with Database.run, or pass it through fillDefaults before compile`

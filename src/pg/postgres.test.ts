@@ -206,6 +206,15 @@ describe("postgres dialect", () => {
 	})
 })
 
+describe("postgres functions in another dialect's query", () => {
+	it("refuses coalesce in the type and at compile", () => {
+		const query = CH.from(services).select(($) => ({ team: PG.coalesce($.Team, CH.lit("none")) }))
+		// @ts-expect-error -- PG.coalesce is a Postgres function
+		expect(() => CH.compileUnsafe(query)).toThrow(/Postgres function/)
+		expect(PG.compileUnsafe(query).sql).toContain("coalesce(")
+	})
+})
+
 describe("postgres group by", () => {
 	// An alias that shadows an input column: Postgres would group a bare
 	// `GROUP BY "Service"` by the raw column, splitting 'api' and 'API'.
