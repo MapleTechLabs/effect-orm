@@ -15,6 +15,7 @@
 //   Callers that need a hard guarantee serialize runs themselves.
 
 import { Effect } from "effect"
+import { errorCodeOf, firstLine } from "../database/sql-error"
 import { quoteClickHouseString } from "../sql/sql-fragment"
 import { ident, type RenderOptions } from "../schema/render"
 import { MigrationDriver } from "./driver"
@@ -34,15 +35,8 @@ const q = quoteClickHouseString
 const DIRECT = "SETTINGS async_insert = 0 "
 
 /** Whether the server refused a setting because the user's profile pins it (SETTING_CONSTRAINT_VIOLATION). */
-const pinnedSetting = (error: unknown): boolean => {
-	let at: unknown = error
-	for (let depth = 0; depth < 8 && typeof at === "object" && at !== null; depth++) {
-		const { cause, code, message } = at as { readonly cause?: unknown; readonly code?: unknown; readonly message?: unknown }
-		if (String(code) === "452" || String(message).includes("SETTING_CONSTRAINT_VIOLATION")) return true
-		at = cause
-	}
-	return false
-}
+const pinnedSetting = (error: unknown): boolean =>
+	errorCodeOf(error) === 452 || firstLine(error).includes("SETTING_CONSTRAINT_VIOLATION")
 
 /** Insert one ledger row at once, or as the user's profile has it where that may not be changed. */
 const insertRow = (into: string, values: string) =>
