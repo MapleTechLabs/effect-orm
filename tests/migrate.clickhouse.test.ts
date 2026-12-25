@@ -9,10 +9,11 @@ import { endpoint } from "./clickhouse-support"
 const user = process.env.EFFECT_ORM_CLICKHOUSE_USER ?? "default"
 const password = process.env.EFFECT_ORM_CLICKHOUSE_PASSWORD ?? ""
 
-const client = (database: string) => ClickhouseClient.layer({ url: endpoint!, username: user, password, database })
+const client = (database: string, requestTimeout?: number) =>
+	ClickhouseClient.layer({ url: endpoint!, username: user, password, database, ...(requestTimeout === undefined ? {} : { request_timeout: requestTimeout }) })
 
 /** A fresh database per test, dropped afterwards. */
-const withDatabase = <A, E>(body: Effect.Effect<A, E, Migrate.MigrationDriver | ClickhouseClient.ClickhouseClient>) =>
+const withDatabase = <A, E>(body: Effect.Effect<A, E, Migrate.MigrationDriver | ClickhouseClient.ClickhouseClient>, requestTimeout?: number) =>
 	Effect.gen(function* () {
 		const database = `eo_migrate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`
 		const admin = yield* ClickhouseClient.ClickhouseClient
@@ -25,7 +26,7 @@ const withDatabase = <A, E>(body: Effect.Effect<A, E, Migrate.MigrationDriver | 
 					return Migrate.fromSqlClient(sql, { command: sql.asCommand })
 				}),
 			),
-			client(database),
+			client(database, requestTimeout),
 		)
 		return yield* body.pipe(
 			Effect.provide(scoped),
@@ -156,6 +157,35 @@ describe("migrate", () => {
 				),
 			)
 		})
+
+		it("does not repeat a backfill the client timed out on", async () => {
+			await Effect.runPromise(
+				withDatabase(
+					Effect.gen(function* () {
+						const sql = yield* ClickhouseClient.ClickhouseClient
+						yield* sql.asCommand(sql.unsafe("CREATE TABLE copied (n UInt64) ENGINE = MergeTree ORDER BY n"))
+						const migrations = yield* Migrate.fromRecord({
+							"20261003000000_copy": {
+								kind: "sql",
+								// Four seconds on the server, for a client that waits two.
+								migration: "INSERT INTO copied SELECT number + sleepEachRow(1) FROM numbers(4) SETTINGS max_block_size = 1, function_sleep_max_microseconds_per_block = 10000000",
+							},
+						})
+						expect(String(yield* Effect.exit(Migrate.run({ migrations })))).toContain("MigrateStepFailed")
+						expect((yield* Migrate.status(migrations)).map((s) => s.state)).toEqual(["uncertain"])
+						yield* Effect.sleep("4 seconds")
+						expect(String(yield* Effect.exit(Migrate.run({ migrations })))).toContain("MigrateStepUncertain")
+						yield* Effect.sleep("4 seconds")
+						const rows = yield* sql.unsafe<{ c: string }>("SELECT count() AS c FROM copied")
+						expect(Number(rows[0]?.c)).toBe(4)
+
+						yield* Migrate.resolveStep({ migration: migrations[0]!, step: "0", outcome: "ran" })
+						expect(yield* Migrate.run({ migrations })).toEqual([{ name: "20261003000000_copy", steps: 1, resumedSteps: 1 }])
+					}),
+					2_000,
+				),
+			)
+		}, 30_000)
 
 		it("refuses to resume a partial migration edited above the failed statement", async () => {
 			await Effect.runPromise(
