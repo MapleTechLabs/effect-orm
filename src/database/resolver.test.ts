@@ -131,9 +131,11 @@ layer(Live, { excludeTestServices: true })("Request batching on PGlite", (it) =>
 	const both = [{ id: 1, name: "Ann" }, { id: 2, name: "Bob" }]
 	const withoutClient = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
 		Effect.updateContext(effect, (context: Context.Context<R>) => Context.omit(SqlClient.SqlClient)(context as Context.Context<SqlClient.SqlClient>) as Context.Context<R>)
-	const transactions = (sql: SqlClient.SqlClient, db: Db.DatabaseApi) => ({
-		"sql.withTransaction": <A, E, R>(body: Effect.Effect<A, E, R>) => sql.withTransaction(body),
-		"db.transaction": <A, E, R>(body: Effect.Effect<A, E, R>) => db.transaction(body),
+	// One type for both, so a test can pick either.
+	type Open = <A, E, R>(body: Effect.Effect<A, E, R>) => Effect.Effect<A, unknown, R>
+	const transactions = (sql: SqlClient.SqlClient, db: Db.DatabaseApi): Record<"sql.withTransaction" | "db.transaction", Open> => ({
+		"sql.withTransaction": (body) => sql.withTransaction(body),
+		"db.transaction": (body) => db.transaction(body) as never,
 	})
 	for (const name of ["sql.withTransaction", "db.transaction"] as const) {
 		for (const client of ["no client", "the client"] as const) {
