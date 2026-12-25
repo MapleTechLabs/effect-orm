@@ -8,6 +8,10 @@
 
 import { Array as Arr, Effect, Exit, Stream } from "effect"
 
+/** The result of an effect that has already ended, or `undefined`. `Exit.isExit` alone widens both types to `unknown`. */
+export const settled = <A, E>(effect: Effect.Effect<A, E>): Exit.Exit<A, E> | undefined =>
+	Exit.isExit(effect) ? (effect as Exit.Exit<any, any>) : undefined
+
 /**
  * `Stream.mapEffect` over rows, in order, that keeps the chunks it is given.
  * A row whose effect fails ends the stream after the rows before it, as there.
@@ -24,7 +28,7 @@ export const mapRows =
 				const rows: Array<B> = []
 				for (const row of chunk) {
 					const effect = f(row, index++)
-					const exit: Exit.Exit<B | undefined, E2> = Exit.isExit(effect) ? effect : yield* Effect.exit(effect)
+					const exit = settled(effect) ?? (yield* Effect.exit(effect))
 					if (Exit.isFailure(exit)) return { rows, failure: Exit.failCause(exit.cause) }
 					if (exit.value !== undefined) rows.push(exit.value)
 				}
