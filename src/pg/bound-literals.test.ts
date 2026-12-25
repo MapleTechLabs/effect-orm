@@ -182,6 +182,24 @@ describe("values that look the same", () => {
 		}),
 	)
 
+	it("a caller's param is never filled with a value the compile bound, whatever its name", () => {
+		const T = PG.table("named", { columns: { id: PG.int4, a: PG.text, b: PG.text }, primaryKey: ["id"] })
+		for (const name of ["$$l0", "$$l1", "$$v0", "$$v1"]) {
+			const mine = PG.param.string(name)
+			const statements = [
+				PG.from(T).select("id").where(($) => [$.a.eq("literal"), $.b.eq(mine)]),
+				PG.update(T).set({ a: "written" }).where(($) => [$.a.eq("literal"), $.b.eq(mine)]),
+				PG.deleteFrom(T).where(($) => [$.a.eq("literal"), $.b.eq(mine)]),
+				PG.insertInto(T).values({ id: 1, a: "literal", b: mine as never }),
+			]
+			for (const statement of statements) {
+				const compiled = PG.compileUnsafe(statement as any, { [name]: "caller" })
+				expect(compiled.parameters.at(-1)).toBe("caller")
+				expect(() => PG.compileUnsafe(statement as any, {})).toThrow(`no value given for param '${name}'`)
+			}
+		}
+	})
+
 	it("values that JSON writes alike are two params", () => {
 		const Loose = PG.table("loose", {
 			columns: { id: PG.int4, number: PG.custom("float8", Schema.Number), json: PG.custom("jsonb", Schema.Unknown) },
