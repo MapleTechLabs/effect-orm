@@ -142,6 +142,8 @@ export const coreInventory = [
 ].sort()
 
 const coreExemptions = {
+	"query:leftAnyJoin": "Only ClickHouse has LEFT ANY JOIN. Covered by direct-leftAnyJoin.",
+	"query:leftAnyJoinQuery": "Only ClickHouse has LEFT ANY JOIN. Covered by derived-leftAnyJoinQuery.",
 	"param:dateTimeString":
 		"Typed for string-decoded timestamp columns, which the shared fixture does not declare. Live on ClickHouse in deep-codecs; on Postgres in the typed-literals fixture.",
 	"param:dateTimeSeconds":

@@ -134,3 +134,27 @@ CH.from(Tours).pipe(
 	// @ts-expect-error -- the subquery selects no `nope`
 	Query.innerJoinQuery(units, "u", (t, u) => t.Id.eq(u.nope)),
 )
+
+// A left join keeps the query's source, so a later `where` still narrows the
+// main table's columns, as in the fluent form. The joined columns stay nullable.
+const unitNames = CH.from(Units).select(($) => ({ tourId: $.TourId, name: $.Name }))
+const leftJoined = Query.from(Tours).pipe(
+	Query.leftJoinQuery(unitNames, "u", ($, u) => $.Id.eq(u.tourId)),
+	Query.where(($) => [$.Notes.isNotNull()]),
+	Query.select(($) => ({ notes: $.Notes, name: $.u.name })),
+)
+expectTypeOf<InferQueryOutput<typeof leftJoined>>().toEqualTypeOf<{ readonly notes: string; readonly name: string | null }>()
+const leftJoinedDataFirst = Query.leftJoinQuery(CH.from(Tours), unitNames, "u", ($, u) => $.Id.eq(u.tourId))
+	.where(($) => [$.Notes.isNotNull()])
+	.select(($) => ({ notes: $.Notes, name: $.u.name }))
+expectTypeOf<InferQueryOutput<typeof leftJoinedDataFirst>>().toEqualTypeOf<{ readonly notes: string; readonly name: string | null }>()
+const leftAnyJoined = Query.from(Tours).pipe(
+	Query.leftAnyJoinQuery(unitNames, "u", ($, u) => $.Id.eq(u.tourId)),
+	Query.where(($) => [$.Notes.isNotNull()]),
+	Query.select(($) => ({ notes: $.Notes, name: $.u.name })),
+)
+expectTypeOf<InferQueryOutput<typeof leftAnyJoined>>().toEqualTypeOf<{ readonly notes: string; readonly name: string | null }>()
+const leftAnyJoinedDataFirst = Query.leftAnyJoinQuery(CH.from(Tours), unitNames, "u", ($, u) => $.Id.eq(u.tourId))
+	.where(($) => [$.Notes.isNotNull()])
+	.select(($) => ({ notes: $.Notes, name: $.u.name }))
+expectTypeOf<InferQueryOutput<typeof leftAnyJoinedDataFirst>>().toEqualTypeOf<{ readonly notes: string; readonly name: string | null }>()

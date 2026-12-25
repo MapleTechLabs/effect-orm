@@ -201,6 +201,7 @@ export type TableParams<TParams, Source extends string, Joins, Alias extends str
 // Query state (runtime storage)
 
 interface TypedJoinClause {
+	readonly strictness?: "ANY"
 	readonly type: "INNER" | "LEFT" | "CROSS"
 	/** Table name for direct table joins. */
 	readonly tableName?: string
@@ -489,6 +490,9 @@ export interface CHQuery<
 		Source
 	>
 
+	/** ClickHouse LEFT ANY JOIN: at most one matching right row per left row. */
+	leftAnyJoin: CHQuery<Cols, Output, Joins, Route, Params | ClauseEntry<"LEFT ANY JOIN", "clickhouse">, Source>["leftJoin"]
+
 	leftJoin<JName extends string, JCols extends ColumnDefs, Alias extends string, OnParams = never, TParams = never>(
 		table: Table<JName, JCols> | TableFunction<JName, JCols, TParams> | TableFunctionOf<Cols, Joins, Source, JName, JCols, TParams>,
 		alias: FreshAlias<Alias, Cols, Joins>,
@@ -536,6 +540,9 @@ export interface CHQuery<
 		JoinParams<Params, OnParams, Source, Joins, Alias> | JParams,
 		Source
 	>
+
+	/** ClickHouse LEFT ANY JOIN: at most one matching right row per left row. */
+	leftAnyJoinQuery: CHQuery<Cols, Output, Joins, Route, Params | ClauseEntry<"LEFT ANY JOIN", "clickhouse">, Source>["leftJoinQuery"]
 
 	leftJoinQuery<
 		JCols extends ColumnDefs,
@@ -861,6 +868,13 @@ function makeQuery<
 			}) as any
 		},
 
+		leftAnyJoin(table: any, alias: any, onFn: any) {
+			return makeQuery({
+				...state,
+				typedJoins: [...state.typedJoins, { type: "LEFT", strictness: "ANY", alias, on: onFn, ...joinedSource(state, table) }],
+			}) as any
+		},
+
 		crossJoin(table: any, alias: any) {
 			return makeQuery({
 				...state,
@@ -881,6 +895,13 @@ function makeQuery<
 			return makeQuery({
 				...state,
 				typedJoins: [...state.typedJoins, { type: "LEFT", innerQuery: query, alias, on: onFn }],
+			}) as any
+		},
+
+		leftAnyJoinQuery(query, alias, onFn) {
+			return makeQuery({
+				...state,
+				typedJoins: [...state.typedJoins, { type: "LEFT", strictness: "ANY", innerQuery: query, alias, on: onFn }],
 			}) as any
 		},
 
