@@ -21,6 +21,7 @@ import type { CHDelete, CHUpdate } from "../ch/update"
 import type { CHQuery, NeedsSelect } from "../ch/query"
 import type { CHUnionQuery, QueryParams } from "../ch/union"
 import type { DialectSatisfied, ParamsSatisfied, SourcesSatisfied } from "../ch/expr"
+import { mapRows } from "../sql/map-rows"
 import {
 	DatabaseError,
 	ResultCardinalityError,
@@ -549,21 +550,19 @@ export const fromSqlClient = <Functions extends string = string>(
 		if (schema === undefined) return wire
 		const decode = Schema.decodeUnknownEffect(schema)
 		return wire.pipe(
-			Stream.zipWithIndex,
-			Stream.mapEffect(([row, rowIndex]) =>
-				decode(row).pipe(
-					Effect.mapError(
-						(cause) =>
-							decodeErrorFromCause({
-								prefix: `Compiled query row ${rowIndex} did not match its declared output schema`,
-								rowIndex,
-								cause,
-								dialect: dialect.name,
-								collection: compiled.collection,
-							}),
-					),
-				),
-			),
+			mapRows((row, rowIndex) => {
+				const decoded = decode(row)
+				if (Exit.isExit(decoded) && Exit.isSuccess(decoded)) return decoded
+				return Effect.mapError(decoded, (cause) =>
+					decodeErrorFromCause({
+						prefix: `Compiled query row ${rowIndex} did not match its declared output schema`,
+						rowIndex,
+						cause,
+						dialect: dialect.name,
+						collection: compiled.collection,
+					}),
+				)
+			}),
 		)
 	}
 

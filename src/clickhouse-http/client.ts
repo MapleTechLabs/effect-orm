@@ -27,6 +27,7 @@ import {
 	UnknownError,
 } from "effect/sql/SqlError"
 import * as Statement from "effect/sql/Statement"
+import { mapRows } from "../sql/map-rows"
 
 /** A ClickHouse setting value as the HTTP interface takes it. */
 export type ClickhouseSetting = string | number | boolean
@@ -413,7 +414,7 @@ export const make = (
 							),
 							Stream.decodeText(),
 							Stream.splitLines,
-							Stream.mapEffect((line): Effect.Effect<object | undefined, SqlError> => {
+							mapRows((line: string): Effect.Effect<object | undefined, SqlError> => {
 								if (rest !== undefined) {
 									if (rest.length < 65536) rest += `${line}\n`
 									return Effect.succeed(undefined)
@@ -431,9 +432,12 @@ export const make = (
 									rest = ""
 									return Effect.succeed(undefined)
 								}
-								return Effect.try({ try: () => JSON.parse(line) as object, catch: (cause) => parseFailure(cause, "stream") })
+								try {
+									return Effect.succeed(JSON.parse(line) as object)
+								} catch (cause) {
+									return Effect.fail(parseFailure(cause, "stream"))
+								}
 							}),
-							Stream.filter((row) => row !== undefined),
 							Stream.map((row) => (transformRows ? transformRows([row])[0] : row)),
 							// A server before 25.11 closes the connection after the block, so the
 							// body can fail with the exception already read: that is the error.

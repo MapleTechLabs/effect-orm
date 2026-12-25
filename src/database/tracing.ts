@@ -263,11 +263,10 @@ export const traceStream = <A, E, R>(
 			let returned = 0
 			return Effect.map(Clock.currentTimeNanos, (start) =>
 				stream.pipe(
-					Stream.tap(() =>
-						Effect.sync(() => {
-							returned++
-						}),
-					),
+					Stream.mapArray((rows) => {
+						returned += rows.length
+						return rows
+					}),
 					Stream.onEnd(Effect.suspend(() => Effect.annotateCurrentSpan("db.response.returned_rows", returned))),
 					Stream.tapError((error: E) => annotateFailure(error)),
 					Stream.onExit((exit) => observe(options, statement, described, start, exit, Exit.isSuccess(exit) ? returned : undefined)),
