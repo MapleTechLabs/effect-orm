@@ -304,7 +304,9 @@ Db.transaction(body)                                           // data-first
   refuses to commit it, and `transaction` fails with `TransactionCommitFailed`; put a statement
   that may fail in a nested transaction. A deadlock on MySQL or MariaDB rolls back everything,
   nested or not: later statements are refused, and `transaction` fails with the deadlock's
-  `DatabaseError`, which `retry: "contention"` retries.
+  `DatabaseError`, which `retry: "contention"` retries. A lock wait timeout (1205) undoes only its
+  statement, so a body that catches it goes on. With `innodb_rollback_on_timeout` on, it rolls back
+  everything and cannot be told apart: do not catch it there.
 - **Interruption.** BEGIN cannot be interrupted halfway; the body can, and interruption rolls
   back before the connection goes back to the pool.
 
@@ -475,8 +477,8 @@ would run on a connection already back in the pool, so `run`, `query` and `execu
 
 `retryContention(effect)` re-runs `effect` when it fails with `DatabaseError` or
 `TransactionCommitFailed` for a serialization failure or deadlock: SQLSTATE 40001 or 40P01, or
-a driver reason of `SerializationError` or `DeadlockError` (MySQL's deadlock, error 1213, is the
-latter). By default it retries 3 times with exponential backoff from 50 ms. It never retries your own
+a driver reason of `SerializationError` or `DeadlockError`, or MySQL's error number 1213, a
+deadlock, whatever reason the client gives it. By default it retries 3 times with exponential backoff from 50 ms. It never retries your own
 errors. Use it around a transaction, or around a single statement outside one. Inside an open
 transaction it fails with `TransactionOptionsRejected`, because the database has already
 aborted the whole transaction. `transaction(body, { retry: "contention" })` is shorthand for

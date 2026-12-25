@@ -6,7 +6,9 @@
 import { isSqlError, isSqlErrorReason } from "effect/sql/SqlError"
 import { DatabaseError } from "./errors"
 
-const next = (current: object): unknown => ("reason" in current ? current.reason : "cause" in current ? current.cause : undefined)
+// `SqlError` holds the next error as `reason`; on others, such as `DatabaseError`, that is a text.
+const next = (current: object): unknown =>
+	"reason" in current && typeof current.reason === "object" && current.reason !== null ? current.reason : "cause" in current ? current.cause : undefined
 
 /** The innermost message, first line only. */
 export const firstLine = (cause: unknown): string => {
@@ -113,6 +115,15 @@ export const mysqlErrnoOf = (cause: unknown): number | undefined => {
 	}
 	return undefined
 }
+
+/**
+ * Whether MySQL or MariaDB chose the transaction as a deadlock's victim. The
+ * number decides too: an application's own connection layer may label every
+ * error `UnknownError`. A lock wait timeout (1205) is none: the server undoes
+ * only the statement, unless it runs with `innodb_rollback_on_timeout`.
+ */
+export const isDeadlock = (error: { readonly reason: string; readonly cause: unknown }): boolean =>
+	error.reason === "DeadlockError" || mysqlErrnoOf(error.cause) === 1213
 
 /**
  * A string field the server put on its error (`constraint`, `table`,
