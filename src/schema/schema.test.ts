@@ -309,3 +309,36 @@ describe("backfill", () => {
 	})
 })
 
+
+describe("ClickHouse column changes other parts of the table depend on", () => {
+	const table = (columns: Record<string, unknown>, ttl?: string) =>
+		Effect.runSync(
+			S.entitiesOf([
+				CH.table("t", { columns: { id: CH.string, at: CH.dateTime, ...columns }, engine: CH.engine.mergeTree(), orderBy: ["id"], ...(ttl === undefined ? {} : { ttl }) } as never) as unknown as S.SchemaObject,
+			]),
+		)
+	const statements = (before: ReadonlyArray<S.SchemaEntity>, after: ReadonlyArray<S.SchemaEntity>) =>
+		S.diffSchemas(before, after, S.diffSchemas(before, after).missingHints).ops.flatMap((op) => S.renderOp(op))
+
+	it("changes the TTL before it drops the column the old one reads", () => {
+		expect(statements(table({ expires: CH.dateTime }, "expires"), table({}))).toEqual([
+			"ALTER TABLE t REMOVE TTL",
+			"ALTER TABLE t DROP COLUMN IF EXISTS expires SETTINGS mutations_sync = 2",
+		])
+	})
+
+	it("changes a default, and drops a computed column, before the column they read", () => {
+		const before = table({ raw: CH.string, label: CH.column(CH.string, { defaultExpr: "upper(raw)" }), size: CH.column(CH.uint64, { materialized: "length(raw)" }) })
+		expect(statements(before, table({ label: CH.column(CH.string, { defaultExpr: "upper(id)" }) }))).toEqual([
+			"ALTER TABLE t MODIFY COLUMN label String DEFAULT upper(id)",
+			"ALTER TABLE t DROP COLUMN IF EXISTS size SETTINGS mutations_sync = 2",
+			"ALTER TABLE t DROP COLUMN IF EXISTS raw SETTINGS mutations_sync = 2",
+		])
+	})
+
+	it("removes the kind of default the column has", () => {
+		expect(statements(table({ size: CH.column(CH.uint64, { materialized: "length(id)" }) }), table({ size: CH.uint64 }))).toEqual([
+			"ALTER TABLE t MODIFY COLUMN size REMOVE MATERIALIZED",
+		])
+	})
+})

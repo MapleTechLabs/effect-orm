@@ -78,12 +78,13 @@ const same = (a: unknown, b: unknown): boolean => canonicalJson(a) === canonical
 const opOrder: Record<MigrationOp["op"], number> = {
 	drop_view: 0,
 	drop_index: 1,
-	drop_column: 2,
-	drop_table: 3,
-	create_table: 4,
-	add_column: 5,
-	modify_column: 6,
-	modify_ttl: 7,
+	drop_table: 2,
+	create_table: 3,
+	add_column: 4,
+	modify_column: 5,
+	modify_ttl: 6,
+	// ClickHouse refuses to drop a column a default or the TTL still reads, so both change first.
+	drop_column: 7,
 	modify_settings: 8,
 	modify_comment: 9,
 	add_index: 10,
@@ -162,13 +163,14 @@ export const diffSchemas = (
 				ops.push({ op: "modify_column", from: old, to: column })
 			}
 		})
-		for (const column of beforeColumns) {
-			if (!afterNames.has(column.name)) {
-				confirm(
-					{ type: "confirm_data_loss", kind: "column", entity: `${after.name}.${column.name}` },
-					{ op: "drop_column", table: after.name, name: column.name },
-				)
-			}
+		const dropped = beforeColumns.filter((c) => !afterNames.has(c.name))
+		// A computed column goes before the columns it reads, which are usually declared above it.
+		const computed = dropped.filter((c) => c.default !== null).reverse()
+		for (const column of [...computed, ...dropped.filter((c) => c.default === null)]) {
+			confirm(
+				{ type: "confirm_data_loss", kind: "column", entity: `${after.name}.${column.name}` },
+				{ op: "drop_column", table: after.name, name: column.name },
+			)
 		}
 
 		const beforeIndexes = new Map(indexesOf(prevIndexes, after.name).map((i) => [i.name, i]))

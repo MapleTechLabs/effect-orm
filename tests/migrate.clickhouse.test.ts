@@ -211,6 +211,60 @@ describe("migrate", () => {
 			)
 		})
 
+		it("drops a column that the old TTL, a default or another dropped column reads", async () => {
+			await Effect.runPromise(
+				withDatabase(
+					Effect.gen(function* () {
+						const readings = (columns: Record<string, unknown>, ttl: string) =>
+							CH.table("readings", { columns: { id: CH.string, at: CH.dateTime, ...columns }, engine: CH.engine.mergeTree(), orderBy: ["id"], ttl } as never) as unknown as S.SchemaObject
+						const before = readings(
+							{
+								expires: CH.dateTime,
+								raw: CH.string,
+								label: CH.column(CH.string, { defaultExpr: "upper(raw)" }),
+								length: CH.column(CH.uint64, { materialized: "length(raw)" }),
+							},
+							"expires + toIntervalDay(1)",
+						)
+						const after = readings({ label: CH.column(CH.string, { defaultExpr: "upper(id)" }) }, "at + toIntervalDay(1)")
+						const from = yield* S.entitiesOf([before])
+						const to = yield* S.entitiesOf([after])
+						const { ops } = S.diffSchemas(from, to, S.diffSchemas(from, to).missingHints)
+						const sql = yield* ClickhouseClient.ClickhouseClient
+						for (const statement of [...S.renderSchema(from), ...ops.flatMap((op) => S.renderOp(op))]) yield* sql.asCommand(sql.unsafe(statement))
+						const columns = yield* sql.unsafe<{ name: string; default_expression: string }>(
+							"SELECT name, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 'readings' ORDER BY position",
+						)
+						expect(columns.map((c) => [c.name, c.default_expression])).toEqual([["id", ""], ["at", ""], ["label", "upper(id)"]])
+					}),
+				),
+			)
+		})
+
+		it("makes a MATERIALIZED or an ALIAS column a plain one", async () => {
+			await Effect.runPromise(
+				withDatabase(
+					Effect.gen(function* () {
+						const names = (computed: boolean) =>
+							CH.table("names", {
+								columns: {
+									id: CH.string,
+									upper: computed ? CH.column(CH.string, { materialized: "upper(id)" }) : CH.string,
+									lower: computed ? CH.column(CH.string, { alias: "lower(id)" }) : CH.string,
+								},
+								engine: CH.engine.mergeTree(),
+								orderBy: ["id"],
+							})
+						const first = yield* generated([], [names(true)], [S.ORIGIN_ID])
+						const second = yield* generated(first.entities, [names(false)], [first.snapshot.id])
+						const migrations = yield* Migrate.fromRecord({ "20261003000000_init": first.input, "20261003000100_plain": second.input })
+						yield* Migrate.run({ migrations })
+						expect((yield* Migrate.verify(migrations)).drift).toEqual([])
+					}),
+				),
+			)
+		})
+
 		it("rejects an edited migration under strict", async () => {
 			await Effect.runPromise(
 				withDatabase(
