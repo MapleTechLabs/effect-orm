@@ -7,17 +7,58 @@ on:
     workflow_dispatch:
     workflow_call:
 
+# A newer push to a pull request replaces its running checks; every other run finishes.
+concurrency:
+    group: ci-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: true
+
 permissions:
     contents: read
 
 jobs:
-    release-checks:
+    # The jobs below together run what `bun run test:release` runs (the publish
+    # still runs that whole), each test on the one database it needs.
+    checks:
+        name: Types, docs and package
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+              with:
+                  persist-credentials: false
+            - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+            - run: bun install --frozen-lockfile
+            - run: bun run build
+            - run: bun run typecheck
+            - run: bun run check:docs
+            - run: bun scripts/check-package.ts
+
+    # Everything that needs no server: unit tests, and the suites on PGlite, SQLite and D1.
+    tests:
+        name: Tests ${{ matrix.shard }}/3
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [1, 2, 3]
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+              with:
+                  persist-credentials: false
+            - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+            - run: bun install --frozen-lockfile
+            - run: bun run build
+            - run: bunx vitest run --shard=${{ matrix.shard }}/3
+
+    clickhouse:
         name: Builder / ClickHouse ${{ matrix.clickhouse }}
         runs-on: ubuntu-latest
         timeout-minutes: 15
         strategy:
             fail-fast: false
             matrix:
+                # Both versions are supported; tests with no ClickHouse in them run once, in `tests`.
                 clickhouse: ["26.2.19.43", "26.8.2.7"]
         services:
             clickhouse:
@@ -35,14 +76,20 @@ jobs:
                     --health-retries 20
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+              with:
+                  persist-credentials: false
             - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
             - run: bun install --frozen-lockfile
-            - name: Check package, types, unit tests and live dialect
-              env:
+            - run: bun run build
+            - name: Live ClickHouse tests
+              env: &clickhouse
                   EFFECT_ORM_CLICKHOUSE_URL: http://127.0.0.1:8123
                   EFFECT_ORM_CLICKHOUSE_USER: maple
                   EFFECT_ORM_CLICKHOUSE_PASSWORD: maple
-              run: bun run test:release
+              run: bunx vitest run .clickhouse.test.ts tests/benchmark-regressions.test.ts
+            - name: Fuzz properties on ClickHouse
+              env: *clickhouse
+              run: bunx vitest run tests/fuzz -t clickhouse
 
     mysql:
         name: Builder / MySQL 8.4, MariaDB 11.4
