@@ -111,9 +111,12 @@ export const column = <
 	UpdateR = never,
 >(
 	type: T,
-	options: ColumnOptions<T, DefaultR, UpdateR> & { readonly [K in Given]: unknown } = {} as ColumnOptions<T, DefaultR, UpdateR> & {
-		readonly [K in Given]: unknown
-	},
+	// A default must have a value: `default: undefined` would make the column optional on insert
+	// while writing no DEFAULT, so the insert would fail on NOT NULL. The same holds for `identity`
+	// and the client defaults. NULL is a value: a nullable column's default.
+	options: ColumnOptions<T, DefaultR, UpdateR> & {
+		readonly [K in Given]: K extends "default" ? {} | null : K extends "defaultExpr" | "identity" | "defaultFn" | "onUpdate" ? {} : unknown
+	} = {} as never,
 ): ColumnSpec<T, Given, NoInfer<DefaultR>, NoInfer<UpdateR>> => ({ _tag: "PgColumnSpec", type, options })
 
 export type ColumnInput = CHType<string, any, any> | ColumnSpec<CHType<string, any, any>, any, any, any>
@@ -446,6 +449,11 @@ const columnDefault = (
 	const given = [options.default !== undefined, options.defaultExpr !== undefined, options.identity !== undefined].filter(Boolean)
 	if (given.length > 1) {
 		problems.push({ object: `${table}.${name}`, message: "a column takes one of default, defaultExpr, identity" })
+	}
+	for (const key of ["default", "defaultExpr", "identity"] as const) {
+		if (Object.hasOwn(options, key) && options[key] === undefined) {
+			problems.push({ object: `${table}.${name}`, message: `${key} is undefined; leave it out, or the column is optional on insert with no DEFAULT` })
+		}
 	}
 	if (options.defaultExpr !== undefined) return renderExpr(options.defaultExpr, columns)
 	if (options.default === undefined || options.default === null) return null

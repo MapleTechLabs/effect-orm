@@ -91,7 +91,12 @@ export const column = <T extends CHType<string, any, any>, Given extends keyof C
 	type: T,
 	// Only the option *names* are inferred, from the mapped half; the options
 	// themselves stay contextually typed, so `materialized: ($) => ...` keeps `$`.
-	options: ColumnOptions<T> & { readonly [K in Given]: unknown } = {} as ColumnOptions<T> & { readonly [K in Given]: unknown },
+	// An option that changes the insert type must have a value: `default: undefined` would make the
+	// column optional on insert while writing no DEFAULT, so ClickHouse would store the type's empty
+	// value without an error. NULL is a value: a nullable column's default.
+	options: ColumnOptions<T> & {
+		readonly [K in Given]: K extends "default" ? {} | null : K extends "defaultExpr" | "materialized" | "alias" ? {} : unknown
+	} = {} as never,
 ): ColumnSpec<T, Given> => ({
 	_tag: "ColumnSpec",
 	type,
@@ -300,6 +305,14 @@ const columnDefault = (
 	].filter(Boolean).length
 	if (set > 1) {
 		problems.push({ object: `${table}.${name}`, message: "a column takes at most one of default, defaultExpr, materialized, alias" })
+	}
+	for (const key of ["default", "defaultExpr", "materialized", "alias"] as const) {
+		if (!Object.hasOwn(options, key) || options[key] !== undefined) continue
+		const effect =
+			key === "materialized" || key === "alias"
+				? "no insert may write the column and nothing computes it"
+				: "the column is optional on insert with no DEFAULT"
+		problems.push({ object: `${table}.${name}`, message: `${key} is undefined; leave it out, or ${effect}` })
 	}
 	if (options.default !== undefined) {
 		return {
