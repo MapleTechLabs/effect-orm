@@ -69,6 +69,24 @@ describe("findMany with several relations", () => {
 		}),
 	)
 
+	it.live("many at once share 4 extra statements, and give them back", () =>
+		Effect.gen(function* () {
+			const { db, seen } = yield* fake()
+			const provided = read.pipe(Effect.provideService(Db.Database, db))
+			for (let round = 0; round < 2; round++) {
+				seen.most = 0
+				const all = yield* Effect.all(Array.from({ length: 20 }, () => provided), { concurrency: "unbounded" })
+				for (const rows of all) expect(rows).toEqual(expected)
+				expect(seen.running).toBe(0)
+				expect(seen.most).toBeGreaterThan(20)
+				expect(seen.most).toBeLessThanOrEqual(24)
+			}
+			seen.most = 0
+			expect(yield* provided).toEqual(expected)
+			expect(seen.most).toBe(3)
+		}),
+	)
+
 	it.live("sends one statement at a time in a transaction", () =>
 		Effect.gen(function* () {
 			const { db, seen } = yield* fake()
@@ -81,6 +99,10 @@ describe("findMany with several relations", () => {
 		Effect.gen(function* () {
 			const { db, seen } = yield* fake("likes")
 			expect(Exit.isFailure(yield* Effect.exit(read.pipe(Effect.provideService(Db.Database, db))))).toBe(true)
+			expect(seen.running).toBe(0)
+			// The extra statements it held are free again.
+			const again = yield* Effect.exit(Db.findMany(schema.users, { with: { posts: true }, _count: { posts: true } }).pipe(Effect.provideService(Db.Database, db)))
+			expect(Exit.isSuccess(again)).toBe(true)
 			expect(seen.running).toBe(0)
 		}),
 	)
