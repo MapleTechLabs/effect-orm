@@ -215,6 +215,6 @@ test("refuses a scale, a mode and an operand that make no sense, and another dia
 	expect(compiled(PG.divRound(1n, 3n, { mode: "up" as never }))).toThrow("`up` is not a rounding mode")
 	expect(compiled(PG.divRound(1.5 as never, 3n))).toThrow("takes a bigint or a bigint expression, not number")
 	expect(compiled(PG.divRound("1; drop table lines" as never, 3n))).toThrow("takes a bigint or a bigint expression, not string")
-	const elsewhere = () => CH.compileUnsafe(CH.from(CH.table("lines", { columns: { id: CH.int32 }, external: true })).select(() => ({ q: PG.divRound(1n, 3n) as never })), {})
+	const elsewhere = () => CH.compileUnsafe(CH.from(CH.table("lines", { id: CH.int32 })).select(() => ({ q: PG.divRound(1n, 3n) as never })), {})
 	expect(elsewhere).toThrow("divRound() is a Postgres function")
 })

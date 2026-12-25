@@ -123,14 +123,14 @@ export const postgresCases: readonly PostgresCase[] = [
 		covers: pg("divRound", "avgRound", "allocate"),
 		build: () =>
 			PG.compileUnsafe(
-				PG.from(typed).select(($) => ({
+				typedRows().select(($) => ({
 					third: PG.divRound($.Exact, 3n),
 					text: PG.divRound(-1n, 3n, { scale: 2, mode: "floor" }),
 					part: PG.allocate($.Exact, $.Exact, { orderBy: [[$.Exact, "asc"]] }),
 				})),
 				{},
 			),
-		expected: [],
+		expected: [{ third: 3_002_399_751_580_331n, text: "-0.34", part: 9_007_199_254_740_993n }],
 	},
 	{
 		id: "window-functions",
