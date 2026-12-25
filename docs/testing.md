@@ -17,7 +17,11 @@ bun run test
 `test` includes SQL generation, type/codec regressions, the dialect coverage manifest,
 and documentation checks. Live tests skip when no endpoint is configured.
 `typecheck` also checks the compile-time assertion files under `src/`, live
-fixtures under `tests/`, and TypeScript release scripts under `scripts/`; build first because the latter import public exports.
+fixtures under `tests/`, and TypeScript release scripts under `scripts/`.
+
+The tests, `typecheck` and the documentation checks import the built package. They build `dist/` first when
+a source file is newer than it (`scripts/fresh-build.mjs`). Running `tsc` directly does not, and a watching
+`vitest` builds only when it starts.
 
 For live tests against an existing local server:
 

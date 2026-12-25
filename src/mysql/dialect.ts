@@ -125,6 +125,7 @@ export const mysqlDialect: Dialect<"mysql"> = {
 		// GROUP BY looks a name up in FROM before the select list.
 		groupByAlias: false,
 		parenthesizeUnionBranches: true,
+		limitUnionBranches: true,
 		limitForOffset: "18446744073709551615",
 		// A merged derived table's `ORDER BY e1` reads `10 AS e1` as position 10.
 		selectedNumberCast: { integer: "SIGNED", float: "DOUBLE" },

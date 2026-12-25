@@ -280,6 +280,23 @@ export const pinned: Record<string, ReadonlyArray<unknown>> = {
 			{ table: false, column: 51637149, caseOnly: false },
 			{ text: "", int: 0, bigint: -9007199254740991, double: 0, cents: 0, at: 0 },
 		],
+		// A false alarm: a new UNIQUE over a kept boolean (0, 1, 0 in three rows) and a new column with a
+		// default. Two old rows then hold the same key, so the server is right to refuse it (`rowsFit`).
+		[
+			[{ name: "t1", columns: [{ name: "c2", type: "int", nullable: false, unique: true }, { name: "c3", type: "boolean", nullable: false, unique: false }], primaryKey: [], indexes: [] }],
+			[
+				{
+					name: "t1",
+					columns: [{ name: "c3", type: "boolean", nullable: true, default: { k: "literal" }, unique: false }, { name: "c1", type: "datetime", nullable: true, default: { k: "literal" }, unique: false }],
+					primaryKey: [],
+					indexes: [{ columns: ["c3", "c1"], unique: true }],
+				},
+			],
+			3,
+			[false],
+			{ table: false, column: null, caseOnly: false },
+			{ text: "", int: 0, bigint: 0, double: 0, cents: 0, at: 0 },
+		],
 	],
 
 	// Unions.
@@ -296,7 +313,21 @@ export const pinned: Record<string, ReadonlyArray<unknown>> = {
 			orderBy: [["e0", "asc"]],
 			crossTenant: true,
 		} satisfies UnionPlan,
-	}],
+	},
+	// MySQL reads a table of one row at plan time, so even a DISTINCT branch keeps its digits:
+	// `Id / (Id + 5)` is 0.16666667 beside the scale-8 `Id / 1 / 1`, and 0.16670000 over two rows.
+	...[1, 2].map((count) => ({
+		fixture: { orders: Array.from({ length: count }, (_, i) => ({ OrgId: "org_1", Id: i + 1, Customer: "acme", Amount: 0, Status: "paid", Note: null, Created: Date.UTC(2026, 0, 1) })), customers: [] },
+		plan: {
+			orgId: "org_1",
+			branches: [
+				rows({ k: "rows", select: [["id", { k: "col", col: "Id" }], ["e0", { k: "arith", op: "div", l: { k: "arith", op: "div", l: { k: "col", col: "Id" }, r: 1 }, r: 1 }]], distinct: false, orderBy: [] }),
+				rows({ k: "rows", select: [["id", { k: "col", col: "Id" }], ["e0", { k: "arith", op: "div", l: { k: "col", col: "Id" }, r: { k: "arith", op: "add", l: { k: "col", col: "Id" }, r: 5 } }]], distinct: true, orderBy: [] }),
+			],
+			orderBy: [],
+			crossTenant: true,
+		} satisfies UnionPlan,
+	}))],
 	"unions match the model": [
 		// MySQL computes a DISTINCT branch first, at its own scale: `Id / (Id + 1)` is 0.66670000 beside the scale-8 `Id / 1 / 1`.
 		{

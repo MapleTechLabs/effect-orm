@@ -560,7 +560,8 @@ export const evaluateUnion = (plan: UnionPlan, sem: Semantics, fixture: Fixture 
 		const { select, distinct, limit, offset } = branch.shape
 		if (sem.unionDecimals === "materialized") return distinct || limit !== undefined || offset !== undefined ? undefined : scales
 		// MySQL computes a DISTINCT branch first too, but a constant it has already folded keeps its digits.
-		return distinct ? new Map(select.filter(([, e]) => constant(e)).map(([alias]) => [alias, scales.get(alias)!])) : scales
+		// So does every value of a fixture with one order: a table of one row is read at plan time.
+		return distinct && fixture.orders.length > 1 ? new Map(select.filter(([, e]) => constant(e)).map(([alias]) => [alias, scales.get(alias)!])) : scales
 	}
 	const parts = plan.branches.map((branch) => evaluate(branch, sem, fixture, scalesOf(branch)))
 	const rows = parts.flatMap((part) => [...part.rows])

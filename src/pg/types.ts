@@ -8,7 +8,7 @@
 // form a common driver sends, the way `CHNumber` accepts a quoted 64-bit integer.
 
 import { DateTime, Schema, SchemaGetter } from "effect"
-import { brand, chDateTimeToIso, custom, type CHType, type InferEncoded, type InferTS } from "../ch/types"
+import { brand, chDateTimeToIso, custom, orNull, type CHType, type InferEncoded, type InferTS } from "../ch/types"
 
 /** A Postgres column type. The ClickHouse descriptor under a dialect-neutral name. */
 export type PgType<Tag extends string, A, I = A> = CHType<Tag, A, I>
@@ -255,8 +255,8 @@ export const array = <E extends PgType<string, any, any>>(e: E): PgArray<E> => (
 export const nullable = <T extends PgType<string, any, any>>(t: T): PgNullable<T> => ({
 	_tag: "Nullable",
 	sql: t.sql,
-	schema: Schema.NullOr(t.schema),
-	literalSchema: Schema.NullOr(t.literalSchema) as Schema.Codec<unknown, unknown>,
+	schema: orNull(t.schema),
+	literalSchema: orNull(t.literalSchema) as Schema.Codec<unknown, unknown>,
 	element: t,
 }) as PgNullable<T>
 
