@@ -595,6 +595,48 @@ same step. Lookups in sequence send one statement each.
 
 _(Backed by `Request batching on PGlite`, in `src/database/resolver.test.ts`: one statement for N lookups, tenants and transactions kept apart; and `src/database/resolver.sqlite.test.ts`: a D1 batch over 100 bindings split into statements that fit.)_
 
+## Many queries at once on Postgres
+
+`@effect/sql-pg` gives each running statement a connection of its own, 10 at most by default.
+The 11th waits. When the database is a network hop away, a connection spends most of its time
+waiting for answers, so a busy app queues for connections while the server is idle.
+
+With `multiplex: true`, statements from different fibers share a connection: each is sent
+without waiting for the answers to the ones before it. It is off by default.
+
+```ts
+import { PgClient } from "@effect/sql-pg"
+import { Redacted } from "effect"
+
+PgClient.layer({ url: Redacted.make(databaseUrl), multiplex: true, multiplexConcurrency: 16 })
+```
+
+Median time per call with 10 connections, Postgres 17 and a 20 ms round trip:
+
+| Calls at once | Off | On, `multiplexConcurrency: 16` | On, 32 (the default) |
+| --- | --- | --- | --- |
+| One row by id, 100 calls | 211 ms | 22 ms | 23 ms |
+| One row by id, 500 calls | 1,056 ms | 98 ms | 72 ms |
+| `findMany` with one relation, 100 calls | 411-417 ms | not measured | 50-58 ms |
+
+**Keep slow queries off a shared connection.** Postgres answers one connection's statements in
+order, so a quick query sent behind a slow one waits for it, and slow ones on the same
+connection run one after another. Next to 20 queries of 300 ms each, the median quick query took
+about 21 ms, but the slowest took 6 s with a limit of 32 and 1.2 s with 16. Without `multiplex`
+both the median and the slowest took about 0.9 s. Send reports, exports and other slow
+statements through a second client without `multiplex`.
+
+- Transactions, streams and `LISTEN` keep a connection to themselves, so they get no faster.
+- An interrupted query is not cancelled on the server: it finishes there, and what is queued
+  behind it waits. A timeout frees your fiber, not the connection.
+- One call at a time gets no faster, and it helps little when the database is on the same machine.
+- It works behind PgBouncer in transaction mode (tested on 1.26), with the same gain: 100 calls at
+  once took 21 ms instead of 204 ms. Cloudflare Hyperdrive is not tested.
+
+**PgBouncer in transaction mode with `max_prepared_statements = 0`** needs `prepare: false` on the
+client, with or without `multiplex`. Otherwise transactions fail with `prepared statement "effect_…" does not
+exist`. With PgBouncer's prepared statement support on (tested with 200), leave `prepare` alone.
+
 ## ClickHouse
 
 `clickhouseDialect` declares no transactions, so `transaction` fails with
