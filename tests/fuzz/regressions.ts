@@ -296,7 +296,21 @@ export const pinned: Record<string, ReadonlyArray<unknown>> = {
 			orderBy: [["e0", "asc"]],
 			crossTenant: true,
 		} satisfies UnionPlan,
-	}],
+	},
+	// MySQL reads a table of one row at plan time, so even a DISTINCT branch keeps its digits:
+	// `Id / (Id + 5)` is 0.16666667 beside the scale-8 `Id / 1 / 1`, and 0.16670000 over two rows.
+	...[1, 2].map((count) => ({
+		fixture: { orders: Array.from({ length: count }, (_, i) => ({ OrgId: "org_1", Id: i + 1, Customer: "acme", Amount: 0, Status: "paid", Note: null, Created: Date.UTC(2026, 0, 1) })), customers: [] },
+		plan: {
+			orgId: "org_1",
+			branches: [
+				rows({ k: "rows", select: [["id", { k: "col", col: "Id" }], ["e0", { k: "arith", op: "div", l: { k: "arith", op: "div", l: { k: "col", col: "Id" }, r: 1 }, r: 1 }]], distinct: false, orderBy: [] }),
+				rows({ k: "rows", select: [["id", { k: "col", col: "Id" }], ["e0", { k: "arith", op: "div", l: { k: "col", col: "Id" }, r: { k: "arith", op: "add", l: { k: "col", col: "Id" }, r: 5 } }]], distinct: true, orderBy: [] }),
+			],
+			orderBy: [],
+			crossTenant: true,
+		} satisfies UnionPlan,
+	}))],
 	"unions match the model": [
 		// MySQL computes a DISTINCT branch first, at its own scale: `Id / (Id + 1)` is 0.66670000 beside the scale-8 `Id / 1 / 1`.
 		{
