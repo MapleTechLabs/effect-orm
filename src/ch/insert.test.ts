@@ -24,8 +24,55 @@ const Keys = CH.table(
 	{ defaults: ["created_at", "revoked"] },
 )
 
+// `default: undefined` types the column as optional on insert, but writes no DEFAULT.
+const undefinedDefaults = {
+	Id: CH.uint64,
+	Status: CHD.column(CH.uint16, { default: undefined }),
+	Host: CHD.column(CH.string, { name: "host", defaultExpr: undefined }),
+	Note: CHD.column(CH.nullable(CH.string), { default: undefined }),
+	Kind: CHD.column(CH.string, { default: "web" }),
+}
+const Hits = CHD.table("hits", { columns: undefinedDefaults, engine: CHD.engine.mergeTree(), orderBy: ["Id"] })
+
 const failure = (exit: Exit.Exit<unknown, unknown>) =>
 	Exit.isFailure(exit) ? exit.cause.reasons.map((r) => ("error" in r ? r.error : "defect" in r ? r.defect : r))[0] : undefined
+
+describe("a ClickHouse column whose default is undefined", () => {
+	it.effect("fails an insert that leaves it out, which would store the type's empty value", () =>
+		Effect.gen(function* () {
+			const values = failure(yield* Effect.exit(CH.compile(CH.insertInto(Hits).values([{ Id: 1, Status: 200, Host: "a" }, { Id: 2, Host: undefined }]))))
+			expect(values).toBeInstanceOf(QueryBuilderDefect)
+			expect(String(values)).toContain("insertInto(hits): Status in row 1, Host in row 1 left out")
+			const select = CH.from(Events).select(($) => ({ Id: $.Id, Host: $.OrgId }))
+			const selected = failure(yield* Effect.exit(CH.compile(CH.insertInto(Hits).select(select))))
+			expect(selected).toBeInstanceOf(QueryBuilderDefect)
+			expect(String(selected)).toContain("insertInto(hits): Status left out")
+		}),
+	)
+
+	it.effect("changes nothing for its DDL, its reads, and inserts that give it", () =>
+		Effect.gen(function* () {
+			expect(Hits.problems).toEqual([])
+			expect((yield* CH.compile(CH.from(Hits).select("Id", "Status"))).sql).toContain("FROM hits")
+			const { sql } = yield* CH.compile(CH.insertInto(Hits).values({ Id: 1, Status: 200, Host: "a" }))
+			expect(sql).toContain("INSERT INTO hits (Id, Status, host)")
+		}),
+	)
+
+	it.effect("still allows leaving it out of an external table, whose database default is not known here", () =>
+		Effect.gen(function* () {
+			const External = CHD.table("hits", { external: true, columns: undefinedDefaults })
+			expect((yield* CH.compile(CH.insertInto(External).values({ Id: 1 }))).sql).toContain("INSERT INTO hits (Id)")
+		}),
+	)
+
+	it.effect("leaves Postgres as it is: the database itself refuses the row", () =>
+		Effect.gen(function* () {
+			const Rows = PG.table("rows", { columns: { id: PG.int4, n: PG.column(PG.int4, { default: undefined }) }, primaryKey: ["id"] })
+			expect((yield* PG.compile(PG.insertInto(Rows).values({ id: 1 }))).sql).toContain('INSERT INTO "rows" ("id")')
+		}),
+	)
+})
 
 describe("insertInto", () => {
 	it("writes columns in table order whatever the key order, and DEFAULT for a missing key", () => {

@@ -31,6 +31,20 @@ describe("the MySQL dialect", () => {
 		expect(() => PG.compileUnsafe(PG.from(Items as any).select(($: any) => ({ set: MySQL.asBoolean($.id.eq(1)) })))).toThrow()
 	})
 
+	it("decodes coalesce as either argument", async () => {
+		const Jobs = MySQL.table("jobs", { at: MySQL.nullable(MySQL.datetime) })
+		const compiled = MySQL.compileUnsafe(
+			MySQL.from(Jobs).select(($) => ({ at: MySQL.coalesce($.at, MySQL.param.dateTime("since")) })),
+			{ since: new Date("2026-02-01T00:00:00Z") },
+		)
+		// mysql2 sends a DATETIME as a `Date`, and the text param as text.
+		const rows = await Effect.runPromise(compiled.decodeRows([{ at: new Date("2026-01-01T00:00:00.250Z") }, { at: compiled.parameters[0] }]))
+		expect(rows.map((row) => DateTime.formatIso(row.at))).toEqual(["2026-01-01T00:00:00.250Z", "2026-02-01T00:00:00.000Z"])
+
+		// Without a decoder for the first argument, the fallback's is used.
+		expect(MySQL.coalesce(MySQL.untypedExpr<number>("x"), MySQL.lit(2)).schema).toBeDefined()
+	})
+
 	it("writes backtick identifiers and positional placeholders", () => {
 		const compiled = MySQL.compileUnsafe(
 			MySQL.from(Items).select("id", "note").where(($) => [$.note.eq(MySQL.param.string("note")), $.id.gt(MySQL.param.int("id"))]),
@@ -278,6 +292,56 @@ for (const [name, url, dialect] of servers) {
 					}),
 				)
 				expect(seen).toEqual({ ordered: [{ id: 1, n: 10 }, { id: 2, n: 10 }], found: [{ id: 1 }], marker: [{ id: 3 }] })
+			})
+		}
+
+		for (const prepared of [true, false]) {
+			it(`compares a subquery's param.dateTime column to the millisecond (${prepared ? "prepared" : "text protocol"})`, async () => {
+				const [whole, before, quarter] = ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.249Z", "2026-01-01T00:00:00.250Z"]
+				const seen = await run(prepared, (db) =>
+					Effect.gen(function* () {
+						yield* db.run(MySQL.insertInto(T).values([whole, quarter].map((at, id) => ({ id, note: "", enabled: true, score: null, at: DateTime.makeUnsafe(at) }))))
+						const set = MySQL.from(T).select(($) => ({ id: $.id, at: MySQL.coalesce($.at, MySQL.param.dateTime("p")) }))
+						const param = MySQL.from(T).select(($) => ({ id: $.id, at: MySQL.param.dateTime("p") }))
+						const found: Array<unknown> = []
+						for (const inner of [set, param]) {
+							for (const text of [before, quarter]) {
+								for (const value of [new Date(text), DateTime.makeUnsafe(text)]) {
+									const after = yield* db.run(MySQL.fromQuery(inner, "s").select("id").where(($) => [$.at.gt(value)]), { p: new Date(quarter) })
+									const same = yield* db.run(MySQL.fromQuery(inner, "s").select("id").where(($) => [$.at.eq(value)]), { p: new Date(quarter) })
+									found.push([after, same].map((rows) => rows.map((row) => row.id).sort()))
+								}
+							}
+						}
+						return found
+					}),
+				)
+				const twice = <A>(value: A) => [value, value]
+				expect(seen).toEqual([
+					// The set column: after and at .249, then .250.
+					...twice([[1], []]),
+					...twice([[], [1]]),
+					// The param on its own is .250 on both rows.
+					...twice([[0, 1], []]),
+					...twice([[], [0, 1]]),
+				])
+			})
+
+			it(`still matches a whole second in a DATETIME without a fraction (${prepared ? "prepared" : "text protocol"})`, async () => {
+				const seen = await run(prepared, (db) =>
+					Effect.gen(function* () {
+						yield* db.execute({ sql: `ALTER TABLE \`${table}\` MODIFY at DATETIME` })
+						const at = DateTime.makeUnsafe("2026-01-01T00:00:00Z")
+						yield* db.run(MySQL.insertInto(T).values([{ id: 1, note: "", enabled: true, score: null, at }]))
+						const inner = MySQL.from(T).select(($) => ({ id: $.id, at: MySQL.coalesce($.at, MySQL.param.dateTime("p")) }))
+						const found: Array<unknown> = []
+						for (const op of ["eq", "gte", "lte", "gt", "lt"] as const) {
+							found.push((yield* db.run(MySQL.fromQuery(inner, "s").select("id").where(($) => [$.at[op](new Date(at.epochMilliseconds))]), { p: at })).length)
+						}
+						return found
+					}),
+				)
+				expect(seen).toEqual([1, 1, 1, 0, 0])
 			})
 		}
 
