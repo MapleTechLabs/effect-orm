@@ -3,15 +3,15 @@
 // so a test passes only if Postgres parses the SQL, binds the params, and the
 // rows decode through the declared types.
 
-import { PGlite } from "@electric-sql/pglite"
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest"
 import { DateTime, Effect } from "effect"
 import type { CompiledQuery } from "../ch/compile"
 import * as CH from "../ch/index"
 import * as PG from "../postgres"
+import { openPglite } from "../__fixtures__/pglite"
 
 // PGlite 0.5 takes the session time zone from the host; the fixtures assume UTC.
-const db = new PGlite({ postgresqlconf: "timezone = 'UTC'" })
+const db = await openPglite()
 
 const events = CH.table(
 	"events",

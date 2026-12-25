@@ -1,7 +1,8 @@
 // Fresh-create and migrated Postgres schemas must agree, including retained rows.
 import fc from "fast-check"
 import { Effect } from "effect"
-import { PGlite } from "@electric-sql/pglite"
+import type { PGlite } from "@electric-sql/pglite"
+import { openPglite } from "../../src/__fixtures__/pglite"
 import { afterAll, describe, expect, it } from "vitest"
 import * as PG from "@maple-dev/effect-orm/postgres"
 import { diffPgSchemas, pgEntitiesOf, renderPgOp, renderPgSchema } from "@maple-dev/effect-orm/schema"
@@ -45,9 +46,9 @@ const entitiesOf = (tables: ReadonlyArray<Table>) => Effect.runSync(pgEntitiesOf
 	indexes: table.indexed ? [(table.unique ? PG.uniqueIndex : PG.index)(`${table.name}_idx`, ["id"])] : [],
 }))))
 
-let db: PGlite | undefined
-const getDatabase = () => (db ??= new PGlite())
-afterAll(async () => { await db?.close() })
+let db: Promise<PGlite> | undefined
+const getDatabase = () => (db ??= openPglite())
+afterAll(async () => { await (await db)?.close() })
 
 const shape = async (database: PGlite) => ({
 	columns: (await database.query(`SELECT table_name, column_name, data_type, udt_name, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY table_name, column_name`)).rows,
@@ -63,7 +64,7 @@ const wireValue = (column: string, value: unknown): string => {
 describe("Postgres migrations", () => {
 	const name = "postgres schema transitions match fresh creation and retain rows"
 	it(name, () => property(name, input, async ({ before, after, text, count, number }) => {
-		const database = getDatabase()
+		const database = await getDatabase()
 		const from = entitiesOf(before)
 		const to = entitiesOf(after)
 		const initial = diffPgSchemas(from, to)

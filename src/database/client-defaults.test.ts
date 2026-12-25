@@ -2,7 +2,6 @@
 // run by `Database.run`, against PGlite. The Effects read a service and the
 // test clock, so every value they write is known here.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { assert, describe, expect, it, layer } from "@effect/vitest"
 import { Cause, Context, DateTime, Effect, Exit, Layer, Ref } from "effect"
 import * as TestClock from "effect/testing/TestClock"
@@ -11,6 +10,7 @@ import * as PG from "../postgres"
 import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
 import * as S from "../schema"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 class IdGen extends Context.Service<IdGen, { readonly next: Effect.Effect<string> }>()("test/IdGen") {}
 
@@ -27,7 +27,7 @@ const IdGenLive = Layer.effect(
 const Live = Layer.effect(
 	Db.Database,
 	Effect.map(Effect.service(SqlClient.SqlClient), (sql) => Db.fromSqlClient(sql, { dialect: postgresDialect })),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 let tables = 0
 /** A fresh `notes` table per test: the client is shared across the file. */

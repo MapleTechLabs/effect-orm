@@ -1,15 +1,16 @@
 // Postgres: an in-process PGlite, so it always runs.
 import fc from "fast-check"
 import { Arbitrary, DateTime, Schema } from "effect"
-import { PGlite } from "@electric-sql/pglite"
+import type { PGlite } from "@electric-sql/pglite"
 import * as PG from "@maple-dev/effect-orm/postgres"
+import { openPglite } from "../../../src/__fixtures__/pglite"
 import { postgresContext } from "../../core-cases"
 import { finite, int32, jsonPayload, jsonPayloadSchema, nastyString, nullOr, utc, type LiteralType } from "../values"
 import { runWith, type FuzzDialect, type StringRules } from "./types"
 
-let pglite: PGlite | undefined
-/** One in-process Postgres per test file; PGlite takes the time zone from the host otherwise. */
-const database = (): PGlite => (pglite ??= new PGlite({ postgresqlconf: "timezone = 'UTC'" }))
+let pglite: Promise<PGlite> | undefined
+/** One in-process Postgres per test file: `close` ends it, and the next file opens its own. */
+const database = (): Promise<PGlite> => (pglite ??= openPglite())
 
 // Literals
 
@@ -102,7 +103,7 @@ export const postgres: FuzzDialect = {
 			create: (name) => [`CREATE TABLE "${name}" ("Id" int8 PRIMARY KEY, "OrgId" text NOT NULL, "Name" text NOT NULL, "Note" text, "Qty" int8 NOT NULL DEFAULT 5)`],
 			drop: (name) => `DROP TABLE IF EXISTS "${name}"`,
 			exec: async (sql) => {
-				await database().exec(sql)
+				await (await database()).exec(sql)
 			},
 		},
 	},
@@ -119,11 +120,12 @@ export const postgres: FuzzDialect = {
 				emptyAggregate: "null",
 				likeIgnoresCase: false,
 			},
-			run: (compiled) => runWith(compiled, async (sql, parameters) => (await database().query<Record<string, unknown>>(sql, [...parameters])).rows),
+			run: (compiled) => runWith(compiled, async (sql, parameters) => (await (await database()).query<Record<string, unknown>>(sql, [...parameters])).rows),
 		},
 	],
 	close: async () => {
-		await pglite?.close()
+		const open = pglite
 		pglite = undefined
+		await (await open)?.close()
 	},
 }

@@ -2,15 +2,15 @@
 // `generate` writes applies, `verify` reads back clean, and a database
 // drizzle-kit pushed is adopted without false drift.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { assert, describe, expect, it } from "@effect/vitest"
 import { Effect, Exit, Layer, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as Migrate from "../migrate"
 import * as PG from "../postgres"
 import * as S from "../schema"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
-const Live = Migrate.layerSqlClient().pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+const Live = Migrate.layerSqlClient().pipe(Layer.provideMerge(pgliteLayer()))
 
 const ChannelType = PG.enumType("channel_type", ["public", "private", "direct"])
 const OutboxStatus = PG.enumType("message_outbox_event_status", ["pending", "processing", "done"])

@@ -1,13 +1,13 @@
 // `paginate` against PGlite: pages walked with the cursor each one returns
 // cover every row once, in order, and the SQL is a keyset seek, not an OFFSET.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { expect, layer } from "@effect/vitest"
 import { Cause, DateTime, Effect, Exit, Layer, Option } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as PG from "../postgres"
 import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const statements: Array<string> = []
 
@@ -20,7 +20,7 @@ const Live = Layer.effect(
 			observe: (statement) => Effect.sync(() => void statements.push(statement.sql)),
 		})
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 const Posts = PG.table("posts", {
 	columns: { id: PG.int4, org: PG.text, at: PG.timestamptz, title: PG.text, note: PG.nullable(PG.text) },

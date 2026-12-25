@@ -2,7 +2,6 @@
 // MySQL and MariaDB run live in src/mysql/write-result.test.ts.
 
 import * as D1Client from "@effect/sql-d1/D1Client"
-import { PgliteClient } from "@effect/sql-pglite"
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient"
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Exit } from "effect"
@@ -14,6 +13,7 @@ import * as MySQL from "../mysql"
 import * as PG from "../postgres"
 import * as SQLite from "../sqlite"
 import { writeResultOf } from "./database"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const Notes = SQLite.table("notes", { id: SQLite.integer, body: SQLite.text }, { defaults: ["id"] })
 
@@ -81,7 +81,7 @@ describe("runWrite", () => {
 				inserted: { affectedRows: 2, insertId: undefined },
 				updated: { affectedRows: 1, insertId: undefined },
 			})
-		}).pipe(Effect.provide(PgliteClient.layer())),
+		}).pipe(Effect.provide(pgliteLayer())),
 	)
 
 	it.effect("layerTest: a queued write reply, and no rows as a write that changed nothing", () =>

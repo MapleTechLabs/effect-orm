@@ -1,10 +1,10 @@
 // A config `driver` for CLI tests: a fresh in-memory PGlite database that
 // holds what `statements` create.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { Effect, Layer } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as Migrate from "../../migrate"
+import { pgliteLayer } from "../../__fixtures__/pglite"
 
 export const pgliteDriver = (statements: ReadonlyArray<string>) =>
 	Layer.effectDiscard(
@@ -12,4 +12,4 @@ export const pgliteDriver = (statements: ReadonlyArray<string>) =>
 			const sql = yield* SqlClient.SqlClient
 			for (const statement of statements) yield* sql.unsafe(statement)
 		}),
-	).pipe(Layer.provideMerge(Migrate.layerSqlClient()), Layer.provide(PgliteClient.layer({})))
+	).pipe(Layer.provideMerge(Migrate.layerSqlClient()), Layer.provide(pgliteLayer()))

@@ -3,7 +3,6 @@
 // result and emits it as a stream; the contract checked here does not depend
 // on that.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { assert, expect, layer } from "@effect/vitest"
 import { DateTime, Effect, Layer, Stream, Tracer } from "effect"
 import * as CH from "../ch/index"
@@ -11,13 +10,14 @@ import * as SqlClient from "effect/sql/SqlClient"
 import * as PG from "../postgres"
 import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const Live = Layer.effect(
 	Db.Database,
 	Effect.gen(function* () {
 		return Db.fromSqlClient(yield* SqlClient.SqlClient, { dialect: postgresDialect })
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 const Events = PG.table("stream_events", {
 	columns: { id: PG.int4, at: PG.timestamptz, note: PG.nullable(PG.text) },

@@ -3,13 +3,13 @@
 // PGlite, so a test passes only if each place that writes an identifier wrote
 // the database name and every row decodes under the key.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { describe, expect, it, layer } from "@effect/vitest"
 import { DateTime, Effect, Exit, Layer, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as Db from "../database"
 import * as PG from "../postgres"
 import * as S from "../schema"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const Teams = PG.table("teams", {
 	columns: {
@@ -45,7 +45,7 @@ const Live = Layer.effect(
 	Effect.gen(function* () {
 		return Db.fromSqlClient(yield* SqlClient.SqlClient, { dialect: PG.postgresDialect })
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 describe("column names", () => {
 	it.effect("writes the database names into the DDL and keeps keys out of it", () =>

@@ -2,12 +2,12 @@
 // statement: the text carries no values (logs, traces, query shapes), and the
 // same value is one param. ClickHouse and DDL keep writing literals.
 
-import { PGlite } from "@electric-sql/pglite"
 import { afterAll, describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import * as CH from "../ch/index"
 import * as PG from "../postgres"
 import * as S from "../schema"
+import { openPglite } from "../__fixtures__/pglite"
 
 const Users = PG.table("users", {
 	columns: {
@@ -20,7 +20,7 @@ const Users = PG.table("users", {
 	tenantColumn: "orgId",
 })
 
-const db = new PGlite()
+const db = await openPglite()
 afterAll(() => db.close())
 
 describe("bound literals", () => {

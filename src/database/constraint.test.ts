@@ -3,7 +3,6 @@
 // tests/database.clickhouse.test.ts; here its errors are built by hand.
 
 import * as D1Client from "@effect/sql-d1/D1Client"
-import { PgliteClient } from "@effect/sql-pglite"
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient"
 import { describe, expect, it, layer } from "@effect/vitest"
 import { Effect, Layer } from "effect"
@@ -13,13 +12,14 @@ import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
 import * as SQLite from "../sqlite"
 import { toDatabaseError } from "./sql-error"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const Live = Layer.effect(
 	Db.Database,
 	Effect.gen(function* () {
 		return Db.fromSqlClient(yield* SqlClient.SqlClient, { dialect: postgresDialect })
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer()))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 layer(Live, { excludeTestServices: true })("constraint violations on PGlite", (it) => {
 	it.effect("a duplicate key is UniqueViolation with the constraint name", () =>

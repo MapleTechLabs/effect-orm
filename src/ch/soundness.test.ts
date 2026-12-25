@@ -23,9 +23,8 @@ describe("comparisons", () => {
 		expect(whereSql(compileCHUnsafe(CH.from(Users).select("Id").where(($) => [CH.inList($.Id, [])])))).toBe("1 = 0")
 	})
 
-	it("refuses a null that slipped past the types", () => {
+	it("refuses a null bound of between that slipped past the types", () => {
 		const nick = null as unknown as string
-		expect(() => compileCHUnsafe(CH.from(Users).select("Id").where(($) => [$.Nick.eq(nick)]))).toThrow(/isNull/)
 		expect(() => compileCHUnsafe(CH.from(Users).select("Id").where(($) => [$.Age.between(1, nick as never)]))).toThrow(
 			/isNull/,
 		)

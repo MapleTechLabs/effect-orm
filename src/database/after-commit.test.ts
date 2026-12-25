@@ -2,7 +2,6 @@
 // that must wait for COMMIT, such as a vendor call, and must never run after a
 // rollback.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { assert, expect, layer } from "@effect/vitest"
 import { Cause, Context, Deferred, Effect, ErrorReporter, Exit, Fiber, Layer, Logger, Ref, Schedule } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -10,13 +9,14 @@ import * as CH from "../ch/index"
 import * as PG from "../postgres"
 import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const Live = Layer.effect(
 	Db.Database,
 	Effect.gen(function* () {
 		return Db.fromSqlClient(yield* SqlClient.SqlClient, { dialect: postgresDialect })
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 let tables = 0
 const freshTable = Effect.gen(function* () {

@@ -1,9 +1,9 @@
-import { PgliteClient } from "@effect/sql-pglite"
 import { describe, expect, layer } from "@effect/vitest"
 import { DateTime, Effect, Layer, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as Db from "../database"
 import * as PG from "../postgres"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const Jobs = PG.table("jobs", {
 	columns: {
@@ -19,7 +19,7 @@ const Live = Layer.effect(
 	Effect.gen(function* () {
 		return Db.fromSqlClient(yield* SqlClient.SqlClient, { dialect: PG.postgresDialect })
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 const t0 = Date.parse("2026-01-01T00:00:00.250Z")
 

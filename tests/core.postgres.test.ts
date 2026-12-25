@@ -1,12 +1,12 @@
 // The core builder suite on Postgres 17 (PGlite, in-process), so it runs on every `vitest run`.
-import { PGlite } from "@electric-sql/pglite"
 import { afterAll, describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { coreCases, coreSkips, expectedFor, postgresContext } from "./core-cases"
 import { runOn } from "./postgres-support"
+import { openPglite } from "../src/__fixtures__/pglite"
 
 // PGlite 0.5 takes the session time zone from the host; the fixtures assume UTC.
-const db = new PGlite({ postgresqlconf: "timezone = 'UTC'" })
+const db = await openPglite()
 afterAll(() => db.close())
 
 describe("core builder suite on Postgres", () => {
