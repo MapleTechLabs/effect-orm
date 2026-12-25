@@ -1639,6 +1639,9 @@ const orderedAs = (query: CHQuery<any, any, any, any>, expr: unknown): string | 
 		: undefined
 }
 
+/** The most rows a branch is cut to. A page near a large table's end sorts most of it in the branch and again in the union, slower than once. */
+const MAX_BRANCH_ROWS = 10_000
+
 /**
  * A union's branches, each cut to the rows its `ORDER BY … LIMIT` can return,
  * where the dialect does not do that itself: the first `limit + offset` rows of
@@ -1652,7 +1655,7 @@ const limitedBranches = (state: CHUnionQuery<any>["_state"]): ReadonlyArray<CHQu
 	const { queries, outerOrderBySpecs: specs, outerLimitValue: limit, outerOffsetValue: offset = 0 } = state
 	if (currentDialect().clauses.limitUnionBranches !== true || limit == null || specs.length === 0) return queries
 	const rows = limit + offset
-	if (![limit, offset, rows].every((n) => Number.isSafeInteger(n) && n >= 0)) return queries
+	if (rows > MAX_BRANCH_ROWS || ![limit, offset].every((n) => Number.isSafeInteger(n) && n >= 0)) return queries
 	const alike = specs.every((spec) => {
 		// A malformed spec is reported where the union's own ORDER BY is written.
 		if (!Array.isArray(spec) || (spec[1] !== "asc" && spec[1] !== "desc")) return false

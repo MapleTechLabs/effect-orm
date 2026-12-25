@@ -52,7 +52,7 @@ join, no subquery), cut to `limit + offset` rows, which an index on the sort key
 same declared number, `date`, `datetime` or `boolean` type in every branch, or the same `varchar` column (255
 or shorter) of the same table. Text of two tables may differ in collation, so ordering by it leaves
 the branches as they are; so does an expression. A branch with its own `limit`, `groupBy`
-or `distinct` is never changed.
+or `distinct` is never changed, and neither is a union whose `limit + offset` is over 10,000.
 
 A filtered branch is left alone too, because the library does not know which index serves it. For a
 filtered feed (`where org_id = ?`), write `.orderBy(...).limit(limit + offset)` in each branch yourself,

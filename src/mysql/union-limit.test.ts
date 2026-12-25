@@ -66,6 +66,12 @@ describe("a union's ORDER BY and LIMIT on MySQL", () => {
 		expect(limits(one)).toBe(2)
 	})
 
+	it("stay on the union alone for a page more than 10,000 rows deep", () => {
+		const page = (offset: number) => limits(compile(MySQL.unionAll(rows(Posts), rows(Comments)).orderBy(["at", "desc"]).limit(50).offset(offset)))
+		expect(page(9_950)).toBe(3)
+		expect(page(9_951)).toBe(1)
+	})
+
 	it("take a short varchar only from one table, and never other text or an expression", () => {
 		const by = (alias: "key" | "note", a: typeof Posts, b: typeof Posts | typeof Comments) => limits(compile(MySQL.unionAll(rows(a), rows(b)).orderBy([alias, "asc"]).limit(5)))
 		expect(by("key", Posts, Posts)).toBe(3)
