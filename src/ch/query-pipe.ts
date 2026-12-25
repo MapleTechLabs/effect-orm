@@ -608,7 +608,8 @@ type LeftJoinQuery<Extra = never> = {
 		Output,
 		Joins & { readonly [K in Alias]: NullableColumnDefs<OutputToColumnDefs<JOutput>> },
 		Route,
-		Extra | JoinParams<Params, OnParams, Source, Joins, Alias> | JParams
+		Extra | JoinParams<Params, OnParams, Source, Joins, Alias> | JParams,
+		Source
 	>
 	<
 		Cols extends ColumnDefs,
@@ -633,7 +634,8 @@ type LeftJoinQuery<Extra = never> = {
 		Output,
 		Joins & { readonly [K in Alias]: NullableColumnDefs<OutputToColumnDefs<JOutput>> },
 		Route,
-		Extra | JoinParams<Params, OnParams, Source, Joins, Alias> | JParams
+		Extra | JoinParams<Params, OnParams, Source, Joins, Alias> | JParams,
+		Source
 	>
 }
 
