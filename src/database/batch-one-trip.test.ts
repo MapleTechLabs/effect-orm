@@ -3,7 +3,7 @@
 // for it here: the real statements and transactions, with each trip recorded.
 
 import { assert, expect, layer } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import type { Statement } from "effect/sql/Statement"
 import * as Db from "../database"
@@ -70,6 +70,23 @@ layer(pgliteLayer(), { excludeTestServices: true })("batch in one round trip", (
 			expect(refused.reason).toBe("UniqueViolation")
 			const undecodable = yield* Effect.flip(db.batch([setTo(1, 11), PG.from(Mistyped).select("n")]))
 			expect(undecodable._tag).toContain("CompiledQueryDecodeError")
+			expect(yield* values).toEqual([10, 20])
+		}),
+	)
+
+	it.effect("keeps handwritten SQL in a transaction, as it may write", () =>
+		Effect.gen(function* () {
+			const { db, trips, values } = yield* setup("pg")
+			const written = PG.rawCompiledQuery<{ readonly n: string }>({
+				sql: `UPDATE items SET n = 11 WHERE id = 1 RETURNING n`,
+				tenantScope: "cross-tenant",
+				reason: "test",
+				justification: "a write that returns rows",
+				rowSchema: Schema.Struct({ n: Schema.String }),
+			})
+			const undecodable = yield* Effect.flip(db.batch([written, item(2)]))
+			expect(undecodable._tag).toContain("CompiledQueryDecodeError")
+			expect(trips).toEqual(["transaction", ["UPDATE", "SELECT"]])
 			expect(yield* values).toEqual([10, 20])
 		}),
 	)

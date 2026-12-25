@@ -643,9 +643,10 @@ export const fromSqlClient = <Functions extends string = string>(
 		// Rows are decoded after the statements ran, so writes stay in a
 		// transaction: a row that does not decode rolls them back. Reads have
 		// nothing to roll back, and need no BEGIN and COMMIT of their own.
+		// Handwritten SQL says it is a select unless told otherwise, so it may write.
 		const inOneTrip = (compiled: ReadonlyArray<CompiledQuery<any, any>>) =>
 			Effect.flatMap(Effect.serviceOption(sql.transactionService), (open) =>
-				Option.isNone(open) && compiled.every((statement) => statement.kind === "select")
+				Option.isNone(open) && compiled.every((statement) => statement.kind === "select" && statement.rawSql === undefined)
 					? viaBatch(compiled)
 					: transaction(viaBatch(compiled)),
 			)

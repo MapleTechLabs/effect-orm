@@ -499,8 +499,8 @@ statement (`batchStatementRefused`); an array that is not a tuple is checked by 
 Each write runs its client defaults first.
 
 On Postgres with `@effect/sql-pg` 4.2 or later the statements are sent together: `BEGIN`, one
-round trip for all of them, `COMMIT`. A batch of only queries, outside a transaction, is that one
-round trip alone. With an earlier version or another client, each statement is a round trip of
+round trip for all of them, `COMMIT`. A batch of only queries built with the builder, outside a
+transaction, is that one round trip alone. With an earlier version or another client, each statement is a round trip of
 its own.
 
 Statements sent together, on D1 or Postgres, are one client span (`db.operation.name` `BATCH`),
