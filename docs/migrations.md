@@ -692,7 +692,8 @@ know, such as a partial one: `DROP TABLE` would take them without an error. The 
 `DROP TRIGGER` or `DROP INDEX` before its first statement and the `CREATE` after its last, each
 followed by the statement breakpoint, so that all of it applies or none. A `unique` that exists as
 a plain unique index of the same name and columns does not stop the rebuild, which turns it into
-the constraint. The rebuild does not preserve unmodelled `CHECK` or foreign key constraints.
+the constraint. The rebuild does not preserve
+unmodelled `CHECK`, `UNIQUE` or foreign key constraints written inside the table.
 
 A rebuild renumbers rowids: the copy may read the old rows in any order. A table whose rows are
 referenced by rowid (rather than by a declared key) should declare an `integer` primary key, which
