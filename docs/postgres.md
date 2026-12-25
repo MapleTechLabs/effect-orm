@@ -102,6 +102,8 @@ escape, so a select key, alias or CTE name that spells `__PARAM_` fails the comp
 | `text`, `uuid` | `text`, `uuid` | `string` | string |
 | `bool` | `boolean` | `boolean` | boolean |
 | `int2`, `int4`, `int8`, `float4`, `float8`, `numeric` | same | `number` | number, numeric string, `bigint` |
+| `decimal(p, s)` | `numeric(p,s)` | the exact decimal text (`"12.5000"`) | numeric string, number |
+| `date` | `date` | a calendar date as text (`"2026-01-31"`) | the same, or a `Date` at midnight |
 | `timestamptz` | `timestamptz` | `DateTime.Utc` | `Date`, or text such as `2026-01-01 00:00:00+00` |
 | `timestamptzMillis` | `timestamptz` | epoch milliseconds (`number`) | the same |
 | `jsonb(schema?)` | `jsonb` | the schema's type (`unknown` by default) | a parsed value |
@@ -122,6 +124,27 @@ which no session time zone can reinterpret; a zoneless string is read as UTC.
 Comparisons with a literal-union column take only its members: with `status` typed
 `"open" | "closed"`, `$.status.eq("opne")` is a type error. A param of the primitive
 (`param.string`) still compares, for a value known only at run time.
+
+A `date` is a day on the calendar, with no time and no zone, and it never moves. Some drivers send
+one as a `Date` at midnight: PGlite and postgres.js in UTC, node-postgres in the host's zone. Both
+read as the day that was stored. `startOf("month", $.day)` gives the first day of its week, month,
+quarter or year, to group by:
+
+```ts title="postgres-dates.ts"
+import * as PG from "@maple-dev/effect-orm/postgres"
+
+const Invoices = PG.table("invoices", {
+	columns: { number: PG.text, issued: PG.date, vatRate: PG.decimal(5, 4), cents: PG.int8 },
+	primaryKey: ["number"],
+})
+
+// { month: string; cents: number | null }, one row for each month: "2026-01-01", "2026-02-01"
+export const byMonth = PG.from(Invoices)
+	.select(($) => ({ month: PG.startOf("month", $.issued), cents: PG.sum($.cents) }))
+	.where(($) => [$.issued.gte("2026-01-01"), $.vatRate.eq("0.2500")])
+	.groupBy("month")
+	.orderBy(["month", "asc"])
+```
 
 ## Enums
 
@@ -279,6 +302,7 @@ await db.close()
 | `percentileCont(f, x)` | `percentile_cont(f) WITHIN GROUP (ORDER BY x)` | Interpolated |
 | `arrayAgg(x)` | `array_agg(x)` | `null` over no rows |
 | `dateTrunc(unit, ts)` | `date_trunc(unit, ts, 'UTC')` | UTC buckets; `unit` is `second` to `year`; Postgres 12+ |
+| `startOf(unit, day)` | `date_trunc(unit, day::timestamp)::date` | The first day of the `week` (Monday), `month`, `quarter` or `year` of a `date` |
 | `dateBin(seconds, ts)` | `date_bin(…, ts, epoch)` | Epoch-aligned buckets; Postgres 14+ |
 | `now()` | `now()` | |
 | `lower`, `upper`, `length` | same | |

@@ -143,6 +143,70 @@ export const float4: PgType<"float4", number, number | string | bigint> = custom
 export const float8: PgType<"float8", number, number | string | bigint> = custom("float8", PgNumber)
 /** Decodes to `number`; precision beyond a double is lost. */
 export const numeric: PgType<"numeric", number, number | string | bigint> = custom("numeric", PgNumber)
+const decimalText = Schema.String.check(
+	Schema.makeFilter((value: string) => (/^-?\d+(\.\d+)?$/.test(value) ? undefined : `\`${value}\` is not a decimal number`), { title: "postgresDecimal" }),
+)
+
+/**
+ * `numeric(precision, scale)` as its exact decimal text, as drivers send it: a
+ * rate, a price. A JS number would round it, so one from the driver is read as
+ * its text. `NaN` and `Infinity` are not decimals, and fail to decode.
+ */
+export const decimal = <const P extends number, const S extends number>(precision: P, scale: S): PgType<`numeric(${P},${S})`, string, string | number> =>
+	custom(
+		`numeric(${precision},${scale})` as `numeric(${P},${S})`,
+		Schema.Union([
+			decimalText,
+			Schema.Finite.pipe(
+				Schema.decodeTo(decimalText, {
+					decode: SchemaGetter.transform((value: number) => String(value)),
+					encode: SchemaGetter.transform((value: string) => Number(value)),
+				}),
+			),
+		]) as unknown as Schema.Codec<string, string | number>,
+	)
+
+/** A real calendar date: `2026-02-30` is not one. */
+const isCalendarDate = (value: string): boolean => {
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+	const parsed = new Date(`${value}T00:00:00.000Z`)
+	return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}
+const dateText = Schema.String.check(
+	Schema.makeFilter((value: string) => (isCalendarDate(value) ? undefined : `\`${value}\` is not a date: expected a calendar date \`YYYY-MM-DD\``), { title: "postgresDate" }),
+)
+
+const pad = (value: number, length: number): string => String(value).padStart(length, "0")
+
+/**
+ * The day a driver meant by a `Date`. A `date` has no time zone, and drivers
+ * put it at midnight in one or the other: PGlite and postgres.js in UTC,
+ * node-postgres in the host's zone. So a `Date` that is midnight in UTC is
+ * read there, and any other on the host's calendar.
+ */
+const dayOf = (value: Date): string =>
+	value.getTime() % 86_400_000 === 0
+		? value.toISOString().slice(0, 10)
+		: `${pad(value.getFullYear(), 4)}-${pad(value.getMonth() + 1, 2)}-${pad(value.getDate(), 2)}`
+
+/**
+ * A `date`: a day on the calendar with no time and no zone, as `YYYY-MM-DD`
+ * text. `infinity` is not a day, and fails to decode.
+ */
+export const date: PgType<"date", string, string | Date> = custom(
+	"date",
+	Schema.Union([
+		dateText,
+		Schema.Date.pipe(
+			Schema.check(isValidDate),
+			Schema.decodeTo(dateText, {
+				decode: SchemaGetter.transform(dayOf),
+				encode: SchemaGetter.transform((value: string) => new Date(`${value}T00:00:00.000Z`)),
+			}),
+		),
+	]) as unknown as Schema.Codec<string, string | Date>,
+)
+
 export const timestamptz: PgType<"timestamptz", DateTime.Utc, Date | string> = custom(
 	"timestamptz",
 	PgTimestamptz,

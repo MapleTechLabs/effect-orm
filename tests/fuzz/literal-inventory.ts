@@ -11,7 +11,7 @@ export const literalCoverage = {
 	},
 	postgres: {
 		text: "text", uuid: "uuid", bool: "boolean", int2: "int2", int4: "int4", int8: "int8",
-		float4: "float4", float8: "float8", numeric: "numeric", timestamptz: "timestamptz", timestamptzMillis: "timestamptzMillis",
+		float4: "float4", float8: "float8", numeric: "numeric", decimal: "decimal(18,4)", date: "date", timestamptz: "timestamptz", timestamptzMillis: "timestamptzMillis",
 		jsonb: "jsonb", array: "text[]", nullable: "nullable(text)", brand: "brand(text)", custom: "custom(int4)",
 	},
 	sqlite: {

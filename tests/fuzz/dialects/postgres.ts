@@ -5,7 +5,7 @@ import type { PGlite } from "@electric-sql/pglite"
 import * as PG from "@maple-dev/effect-orm/postgres"
 import { openPglite } from "../../../src/__fixtures__/pglite"
 import { postgresContext } from "../../core-cases"
-import { finite, int32, jsonPayload, jsonPayloadSchema, nastyString, nullOr, utc, type LiteralType } from "../values"
+import { dateTextFrom, decimalText, finite, int32, jsonPayload, jsonPayloadSchema, type LiteralType, nastyString, nullOr, utc } from "../values"
 import { runWith, type FuzzDialect, type StringRules } from "./types"
 
 let pglite: Promise<PGlite> | undefined
@@ -58,6 +58,8 @@ const literals: ReadonlyArray<LiteralType> = [
 	}),
 	literal("float8", PG.float8, finite),
 	literal("numeric", PG.numeric, finite),
+	literal("decimal(18,4)", PG.decimal(18, 4), decimalText),
+	literal("date", PG.date, dateTextFrom(MIN_TS)),
 	literal("boolean", PG.bool, Arbitrary.schema(PG.bool.schema)),
 	literal("timestamptz", PG.timestamptz, fc.integer({ min: MIN_TS, max: MAX_TS }).map(utc), {
 		wire: (value) => new Date(DateTime.toEpochMillis(value as DateTime.Utc)).toISOString(),

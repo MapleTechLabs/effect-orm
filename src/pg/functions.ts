@@ -100,6 +100,13 @@ export type DateTruncUnit = "second" | "minute" | "hour" | "day" | "week" | "mon
 export const dateTrunc = <Q = never>(unit: DateTruncUnit, ts: Expr<DateTime.Utc, Q>): Expr<DateTime.Utc, Q | PostgresOnly> =>
 	makeExpr(scalar.lazy(() => `date_trunc(${compile(str(unit))}, ${sql(ts)}, 'UTC')`), timestamptz)
 
+export type StartOfUnit = "week" | "month" | "quarter" | "year"
+
+/** The first day of the week (a Monday), month, quarter or year that a `date`
+ *  is in, as a `date`: to group by month without a time zone. */
+export const startOf = <A extends string | null, Q = never>(unit: StartOfUnit, day: Expr<A, Q>): Expr<A, Q | PostgresOnly> =>
+	makeExpr(scalar.lazy(() => `date_trunc(${compile(str(unit))}, ${sql(day)}::timestamp)::date`), schemaOf<A>(day))
+
 /** `date_bin(seconds, ts, epoch)`: fixed-width buckets aligned to the Unix
  *  epoch, ClickHouse's `toStartOfInterval`. Postgres 14+. */
 export const dateBin = <Q = never>(seconds: number, ts: Expr<DateTime.Utc, Q>): Expr<DateTime.Utc, Q | PostgresOnly> => {

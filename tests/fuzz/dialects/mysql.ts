@@ -7,7 +7,7 @@ import { Arbitrary, Schema } from "effect"
 import * as MySQL from "@maple-dev/effect-orm/mysql"
 import { mariadbContext, mysqlContext } from "../../core-cases"
 import { mariadbServer, mysqlDatabase, mysqlServer, type MysqlServer } from "../../mysql-support"
-import { dateTimeWire, exactDouble, finite, int32, jsonPayload, jsonPayloadSchema, nastyString, nullOr, utc, type LiteralType } from "../values"
+import { dateTextFrom, dateTimeWire, decimalText, exactDouble, finite, int32, jsonPayload, jsonPayloadSchema, type LiteralType, nastyString, nullOr, utc } from "../values"
 import { runWith, type DialectModule, type FuzzDialect, type Semantics, type StringRules, type WriteSupport } from "./types"
 
 const semantics: Semantics = {
@@ -46,13 +46,7 @@ const orNull = (source: (json: string) => string, cast: string) => (json: string
 	value === null ? `SELECT CAST(NULL AS ${cast}) AS \`v\`` : source(json)
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
-/** DECIMAL(18,4) text as MySQL prints it: always four places. */
-const decimalText = fc.bigInt({ min: -(10n ** 18n) + 1n, max: 10n ** 18n - 1n }).map((mantissa) => {
-	const sign = mantissa < 0n ? "-" : ""
-	const digits = (mantissa < 0n ? -mantissa : mantissa).toString().padStart(5, "0")
-	return `${sign}${digits.slice(0, -4)}.${digits.slice(-4)}`
-})
-const dateText = fc.integer({ min: MIN_DT, max: Date.UTC(9999, 11, 31) }).map((ms) => new Date(ms).toISOString().slice(0, 10))
+const dateText = dateTextFrom(MIN_DT)
 
 /**
  * MySQL's JSON parser reads a double up to one ULP off (`7.33277286497045e+62`

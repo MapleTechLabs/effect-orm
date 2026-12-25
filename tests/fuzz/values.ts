@@ -178,3 +178,14 @@ export const exactDouble = (value: number, cast: string): string => {
 	}
 	return sql
 }
+
+/** DECIMAL(18,4) text as MySQL prints it: always four places. */
+export const decimalText = fc.bigInt({ min: -(10n ** 18n) + 1n, max: 10n ** 18n - 1n }).map((mantissa) => {
+	const sign = mantissa < 0n ? "-" : ""
+	const digits = (mantissa < 0n ? -mantissa : mantissa).toString().padStart(5, "0")
+	return `${sign}${digits.slice(0, -4)}.${digits.slice(-4)}`
+})
+
+/** A calendar date as `YYYY-MM-DD` text, from `min` (epoch milliseconds) to the end of year 9999. */
+export const dateTextFrom = (min: number) =>
+	fc.integer({ min, max: Date.UTC(9999, 11, 31) }).map((ms) => new Date(ms).toISOString().slice(0, 10))
