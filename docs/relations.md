@@ -91,6 +91,12 @@ Each level of `with` is one ordinary builder query: every column of the target t
 keys sends no statement. A tree with three levels sends three statements, whatever the number of
 rows.
 
+The relations of one level, `_count` included, load at the same time, up to 5 at once, so five
+relations wait about as long as one. Each takes a connection from the pool while it runs. All the
+`findMany` calls on one database share 4 such extra connections: a call that finds none free loads
+its relations one after another, so a busy pool stays free for other queries. Inside a transaction,
+which has one connection, they always load one after another.
+
 The levels are separate statements. Outside a transaction, a write from another connection can
 land between two of them. Run `findMany` inside [`Db.transaction`](./database.md#transactions)
 with `isolationLevel: "repeatable read"` for one snapshot across all levels.
