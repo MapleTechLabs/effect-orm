@@ -19,9 +19,12 @@ import {
 	ensureLedger,
 	readApplied,
 	readSteps,
+	type LeaseRow,
 	readLiveLeases,
 	recordMigration,
 	recordStep,
+	releaseLease,
+	renewLease,
 	writeLease,
 	type AppliedRow,
 } from "./ledger"
@@ -77,28 +80,42 @@ const checkHash = (migration: LoadedMigration, applied: AppliedRow, strict: bool
 	return strict ? Effect.fail(error) : Effect.logWarning(error.message)
 }
 
-const acquireLease = (owner: string, seconds: number) =>
+// How long a lease may take to show up in another run's read: on a replicated
+// table an insert is acknowledged before other sessions see it.
+const LEASE_SETTLE_MS = 100
+
+// The real clock, taken before a test can replace it, so a migration inside a test with a fake one does not hang.
+const { setTimeout: startTimer } = globalThis
+const leaseSettled = Effect.promise(() => new Promise<void>((resolve) => void startTimer(resolve, LEASE_SETTLE_MS)))
+
+const leaseHeld = (lease: LeaseRow) =>
+	new MigrateLeaseHeld({
+		owner: lease.owner,
+		expiresAt: lease.expiresAt,
+		message: `migrations are running as ${lease.owner} until ${lease.expiresAt}`,
+	})
+
+/** Run `work` under a lease, and release it however that ends. `work` gets the effect that renews it. */
+const withLease = <A, E, R>(
+	owner: string,
+	seconds: number,
+	work: (renew: Effect.Effect<void, MigrateError, MigrationDriver>) => Effect.Effect<A, E, R>,
+) =>
 	Effect.gen(function* () {
-		const others = (yield* readLiveLeases).filter((lease) => lease.owner !== owner)
-		const held = others[0]
-		if (held !== undefined) {
-			return yield* new MigrateLeaseHeld({
-				owner: held.owner,
-				expiresAt: held.expiresAt,
-				message: `migrations are running as ${held.owner} until ${held.expiresAt}`,
-			})
-		}
-		yield* writeLease(owner, seconds)
-		// Two runs that both saw no lease: the older write wins, the other backs off.
-		const first = (yield* readLiveLeases)[0]
-		if (first !== undefined && first.owner !== owner) {
-			yield* writeLease(owner, 0)
-			return yield* new MigrateLeaseHeld({
-				owner: first.owner,
-				expiresAt: first.expiresAt,
-				message: `migrations are running as ${first.owner} until ${first.expiresAt}`,
-			})
-		}
+		const held = (yield* readLiveLeases).find((lease) => lease.owner !== owner)
+		if (held !== undefined) return yield* leaseHeld(held)
+		let takenAt: string | undefined
+		return yield* Effect.gen(function* () {
+			yield* writeLease(owner, seconds)
+			// Two runs that both saw no lease: the older one wins, the other backs off.
+			// Each waits first, so that both see both leases.
+			yield* leaseSettled
+			const leases = yield* readLiveLeases
+			takenAt = leases.find((lease) => lease.owner === owner)?.takenAt
+			const first = leases[0]
+			if (first !== undefined && first.owner !== owner) return yield* leaseHeld(first)
+			return yield* work(first === undefined ? writeLease(owner, seconds) : renewLease(owner, seconds, first.takenAt))
+		}).pipe(Effect.ensuring(Effect.suspend(() => releaseLease(owner, takenAt)).pipe(Effect.ignore)))
 	})
 
 /** A statement of a pending migration, and whether an earlier run finished it. */
@@ -261,15 +278,13 @@ const runClickHouse = (options: RunOptions): Effect.Effect<ReadonlyArray<Applied
 		const owner = options.owner ?? `effect-orm-${globalThis.crypto.randomUUID()}`
 		const leaseSeconds = options.leaseSeconds ?? 600
 		yield* ensureLedger(render)
-		yield* acquireLease(owner, leaseSeconds)
-		const work = Effect.gen(function* () {
-			const ran: Array<AppliedMigration> = []
-			for (const migration of yield* pendingOf(options)) {
-				ran.push(yield* applyOne(migration, render, writeLease(owner, leaseSeconds)))
-			}
-			return ran
-		})
-		return yield* work.pipe(Effect.ensuring(writeLease(owner, 0).pipe(Effect.ignore)))
+		return yield* withLease(owner, leaseSeconds, (renew) =>
+			Effect.gen(function* () {
+				const ran: Array<AppliedMigration> = []
+				for (const migration of yield* pendingOf(options)) ran.push(yield* applyOne(migration, render, renew))
+				return ran
+			}),
+		)
 	}).pipe(Effect.withSpan("effect_orm.migrate"))
 
 /**

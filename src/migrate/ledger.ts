@@ -15,6 +15,7 @@
 //   Callers that need a hard guarantee serialize runs themselves.
 
 import { Effect } from "effect"
+import { errorCodeOf, firstLine } from "../database/sql-error"
 import { quoteClickHouseString } from "../sql/sql-fragment"
 import { ident, type RenderOptions } from "../schema/render"
 import { MigrationDriver } from "./driver"
@@ -27,6 +28,23 @@ export const LEDGER_TABLES = {
 } as const
 
 const q = quoteClickHouseString
+
+// Written at once. Where `async_insert` is on (the default on recent servers)
+// ClickHouse holds a small insert back to group it with others, some 50 ms for
+// each row here, and may report it done before it is stored.
+const DIRECT = "SETTINGS async_insert = 0 "
+
+/** Whether the server refused a setting because the user's profile pins it (SETTING_CONSTRAINT_VIOLATION). */
+const pinnedSetting = (error: unknown): boolean =>
+	errorCodeOf(error) === 452 || firstLine(error).includes("SETTING_CONSTRAINT_VIOLATION")
+
+/** Insert one ledger row at once, or as the user's profile has it where that may not be changed. */
+const insertRow = (into: string, values: string) =>
+	Effect.gen(function* () {
+		const driver = yield* MigrationDriver
+		const insert = (settings: string) => driver.execute(`INSERT INTO ${into} ${settings}VALUES (${values})`)
+		yield* insert(DIRECT).pipe(Effect.catchIf(pinnedSetting, () => insert("")))
+	})
 
 const ledgerEngine = (options: RenderOptions, version: string): string =>
 	options.replicated === undefined
@@ -94,37 +112,58 @@ const nextSeq = (): number => {
 }
 
 export const recordStep = (name: string, step: string, sqlHash: string, state: StepState) =>
-	Effect.gen(function* () {
-		const driver = yield* MigrationDriver
-		yield* driver.execute(
-			`INSERT INTO ${LEDGER_TABLES.steps} (name, step, sql_hash, state, seq) VALUES (${q(name)}, ${q(step)}, ${q(sqlHash)}, ${q(state)}, ${nextSeq()})`,
-		)
-	})
+	Effect.suspend(() =>
+		insertRow(
+			`${LEDGER_TABLES.steps} (name, step, sql_hash, state, seq)`,
+			`${q(name)}, ${q(step)}, ${q(sqlHash)}, ${q(state)}, ${nextSeq()}`,
+		),
+	)
 
 export const recordMigration = (name: string, hash: string) =>
-	Effect.gen(function* () {
-		const driver = yield* MigrationDriver
-		yield* driver.execute(`INSERT INTO ${LEDGER_TABLES.migrations} (name, hash) VALUES (${q(name)}, ${q(hash)})`)
-	})
+	insertRow(`${LEDGER_TABLES.migrations} (name, hash)`, `${q(name)}, ${q(hash)}`)
 
 export interface LeaseRow {
 	readonly owner: string
 	readonly expiresAt: string
+	/** When the owner took it, in milliseconds since 1970 on the server's clock. */
+	readonly takenAt: string
 }
 
-/** Leases that have not expired, oldest first. */
+/**
+ * Leases that have not expired, the one taken first leading. `written_at` says
+ * when a lease was taken: a renewal keeps it, so the renewal is the row with
+ * the later expiry, and a release has a later `written_at`.
+ */
 export const readLiveLeases = Effect.gen(function* () {
 	const driver = yield* MigrationDriver
 	const rows = yield* driver.query(
-		`SELECT owner, toString(expires_at) AS expires FROM ${LEDGER_TABLES.lease} FINAL WHERE expires_at > now64(3) ORDER BY written_at, owner`,
+		`SELECT owner, toString(argMax(expires_at, (written_at, expires_at))) AS expires, toString(toUnixTimestamp64Milli(max(written_at))) AS taken FROM ${LEDGER_TABLES.lease} GROUP BY owner HAVING argMax(expires_at, (written_at, expires_at)) > now64(3) ORDER BY max(written_at), owner`,
 	)
-	return rows.map((row): LeaseRow => ({ owner: String(row.owner), expiresAt: String(row.expires) }))
+	return rows.map((row): LeaseRow => ({ owner: String(row.owner), expiresAt: String(row.expires), takenAt: String(row.taken) }))
 })
 
+const expiry = (seconds: number) => `now64(3) + toIntervalSecond(${Math.max(0, Math.trunc(seconds))})`
+
+/** Take a lease now. */
 export const writeLease = (owner: string, seconds: number) =>
-	Effect.gen(function* () {
-		const driver = yield* MigrationDriver
-		yield* driver.execute(
-			`INSERT INTO ${LEDGER_TABLES.lease} (owner, expires_at) VALUES (${q(owner)}, now64(3) + toIntervalSecond(${Math.max(0, Math.trunc(seconds))}))`,
-		)
-	})
+	insertRow(`${LEDGER_TABLES.lease} (owner, expires_at)`, `${q(owner)}, ${expiry(seconds)}`)
+
+/** Extend a lease without making it look like a newer one. */
+export const renewLease = (owner: string, seconds: number, takenAt: string) =>
+	insertRow(
+		`${LEDGER_TABLES.lease} (owner, expires_at, written_at)`,
+		`${q(owner)}, ${expiry(seconds)}, fromUnixTimestamp64Milli(toInt64(${takenAt}))`,
+	)
+
+/**
+ * End a lease. Its row is always newer than the lease taken at `takenAt`: both
+ * can be stored within one millisecond, or by replicas whose clocks differ.
+ */
+export const releaseLease = (owner: string, takenAt: string | undefined) => {
+	const justAfter = (time: string) => `${time} + toIntervalMillisecond(1)`
+	const writtenAt =
+		takenAt === undefined
+			? justAfter("now64(3)")
+			: `greatest(now64(3), ${justAfter(`fromUnixTimestamp64Milli(toInt64(${takenAt}))`)})`
+	return insertRow(`${LEDGER_TABLES.lease} (owner, expires_at, written_at)`, `${q(owner)}, now64(3), ${writtenAt}`)
+}
