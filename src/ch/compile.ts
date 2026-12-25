@@ -1880,11 +1880,17 @@ function encodeParam(dialect: Dialect, kind: ParamKind, name: string, value: unk
  */
 const insertWireValue = custom("insert value", Schema.Unknown)
 
+/**
+ * The placeholder of a value the compile binds itself. Its name holds a `#`,
+ * which `param` refuses, so it never stands for a param of the caller's.
+ */
+const boundPlaceholder = (name: string): string => `${PARAM_MARKER_PREFIX}${INSERT_VALUE_KIND}_${name}__`
+
 /** Prefix of the params an insert's literal values become. */
-const VALUE_PARAM = "$$v"
+const VALUE_PARAM = "#v"
 
 /** Prefix of the params a compared value becomes on a dialect that binds. */
-const LITERAL_PARAM = "$$l"
+const LITERAL_PARAM = "#l"
 
 /** The values bound by the enclosing compile, by param name; see `withBoundLiterals`. */
 const boundLiterals = fiberLocal(
@@ -1935,7 +1941,7 @@ function withBoundLiterals<A>(dialect: Dialect, body: () => A): A {
 				holder.names.add(name)
 				holder.sensitive ||= sensitive === true
 				if (holder.sensitive) for (const held of holder.names) sensitiveLiterals.get()?.add(held)
-				return compileSqlFragment(param.of(insertWireValue, name).toFragment())
+				return boundPlaceholder(name)
 			}, body),
 		),
 	)
@@ -2277,7 +2283,7 @@ const valueCells = (table: Table<string, ColumnDefs>, params: Record<string, unk
 		while (Object.hasOwn(params, name)) name = `${VALUE_PARAM}${next++}`
 		values[name] = wire
 		if (isSensitive(value)) sensitiveLiterals.get()?.add(name)
-		return compileSqlFragment(param.of(insertWireValue, name).toFragment())
+		return boundPlaceholder(name)
 	}
 	return { values, cell, encoderOf }
 }
