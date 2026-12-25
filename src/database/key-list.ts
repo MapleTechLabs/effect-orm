@@ -67,7 +67,8 @@ export const chunks = <A>(values: ReadonlyArray<A>, size: number): Array<Readonl
 /**
  * `keys` in batches that `keyIn` sends as JSON, for a dialect that takes `size`
  * of them as a list. `compile` compiles one batch's statement: a batch over the
- * dialect's limit, because its keys cannot go as JSON, is split to `size`.
+ * dialect's limit, because its keys cannot go as JSON, joins the others like
+ * it, split to `size`.
  * `undefined` for a dialect that takes only lists.
  */
 export const keyBatches = (
@@ -79,10 +80,12 @@ export const keyBatches = (
 	Effect.gen(function* () {
 		if (dialect.jsonKeyList !== true || keys.length <= size) return undefined
 		const out: Array<ReadonlyArray<unknown>> = []
+		const listed: Array<unknown> = []
 		for (const batch of chunks(keys, MAX_JSON_KEYS)) {
 			const fits = yield* Effect.match(compile(batch), { onFailure: () => false, onSuccess: () => true })
 			if (fits) out.push(batch)
-			else out.push(...chunks(batch, size))
+			else listed.push(...batch)
 		}
-		return out
+		// Split together, so the lists take no more statements than without JSON.
+		return [...out, ...chunks(listed, size)]
 	})

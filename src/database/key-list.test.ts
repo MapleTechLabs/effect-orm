@@ -47,17 +47,17 @@ const read = <A, E>(dialect: typeof SQLite.sqliteDialect, effect: Effect.Effect<
 	}).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" })))
 
 describe("long key lists on D1", () => {
-	for (const [relation, statements] of [["byId", 3], ["byCode", 3], ["byFraction", 23]] as const)
+	for (const [relation, statements] of [["byId", 3], ["byCode", 3], ["byFraction", 24]] as const)
 		it.effect(`${relation}: reads what bound keys read, in ${statements} statements`, () =>
 			Effect.gen(function* () {
-				const find = Db.findMany(schema.parents, { orderBy: ($) => [[$.id, "asc"]], with: { [relation]: true } as { byCode: true } })
+				const find = Db.findMany(schema.parents, { orderBy: ($) => [[$.id, "asc"]], with: { [relation]: relation === "byFraction" ? { where: ($: any) => [$.id.gt(-10)] } : true } as unknown as { byCode: true } })
 				const bound = yield* read(SQLite.sqliteDialect, find)
 				const d1 = yield* read(SQLite.d1Dialect, find)
 				expect(d1.result).toEqual(bound.result)
 				expect(d1.result.every((row) => (row as any)[relation].length === 1)).toBe(true)
 				expect(bound.sent).toHaveLength(2)
 				expect(d1.sent).toHaveLength(1 + statements)
-				// Fractions are not sent as JSON: they keep lists of 100.
+				// Fractions are not sent as JSON: they keep lists, of 99 next to the `where` value.
 				expect(d1.sent.slice(1).every((sql) => sql.includes("json_each"))).toBe(relation !== "byFraction")
 				if (relation === "byCode") expect(d1.plans.join("\n")).toMatch(/SEARCH children USING INDEX children_code/)
 			}),
