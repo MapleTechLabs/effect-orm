@@ -125,6 +125,66 @@ export const chDateTimeToIso = (value: string): string => {
 	return `${date}T${time}.${`${fractional}000`.slice(0, 3)}Z`
 }
 
+/** The number `text` spells in `length` ASCII digits from `start`, or `NaN`. */
+const digits = (text: string, start: number, length: number): number => {
+	let value = 0
+	for (let i = start; i < start + length; i++) {
+		const digit = text.charCodeAt(i) - 48
+		if (!(digit >= 0 && digit <= 9)) return Number.NaN
+		value = value * 10 + digit
+	}
+	return value
+}
+
+const isDateSeparator = (code: number) => code === 32 || code === 84 // " " or "T"
+
+/**
+ * The instant a timestamp names, in epoch milliseconds, or `NaN`: what
+ * `Date.parse(chDateTimeToIso(value))` answers.
+ *
+ * A large result runs this for every timestamp in it, twice (the check, then the
+ * decode), so the shape ClickHouse sends is read without a regex or a new
+ * string. Anything else, including a date or time out of range, is left to
+ * `Date.parse`.
+ */
+export const chDateTimeToMillis = (value: string): number => {
+	const length = value.length
+	if (
+		(length === 19 || (length > 20 && value.charCodeAt(19) === 46)) &&
+		value.charCodeAt(4) === 45 &&
+		value.charCodeAt(7) === 45 &&
+		isDateSeparator(value.charCodeAt(10)) &&
+		value.charCodeAt(13) === 58 &&
+		value.charCodeAt(16) === 58
+	) {
+		const year = digits(value, 0, 4)
+		const month = digits(value, 5, 2)
+		const day = digits(value, 8, 2)
+		const hour = digits(value, 11, 2)
+		const minute = digits(value, 14, 2)
+		const second = digits(value, 17, 2)
+		// The digits past the millisecond are checked, then dropped.
+		const fraction = length === 19 ? 0 : digits(value, 20, length - 20)
+		const millis = length === 19 ? 0 : digits(value, 20, Math.min(3, length - 20)) * (length === 21 ? 100 : length === 22 ? 10 : 1)
+		if (
+			// `Date.UTC` reads a year below 100 as 19xx, and moves day 31 of a
+			// 30-day month into the next one.
+			year >= 100 &&
+			month >= 1 &&
+			month <= 12 &&
+			day >= 1 &&
+			(day <= 28 || day <= new Date(Date.UTC(year, month, 0)).getUTCDate()) &&
+			hour <= 23 &&
+			minute <= 59 &&
+			second <= 59 &&
+			!Number.isNaN(fraction)
+		) {
+			return Date.UTC(year, month - 1, day, hour, minute, second, millis)
+		}
+	}
+	return Date.parse(chDateTimeToIso(value))
+}
+
 /** `DateTime.Utc` → the tz-less second-precision literal ClickHouse expects. */
 export const chDateTimeLiteral = (value: DateTime.Utc): string =>
 	new Date(DateTime.toEpochMillis(value)).toISOString().replace("T", " ").slice(0, 19)
@@ -137,7 +197,7 @@ export const chDateTime64Literal = (value: DateTime.Utc): string =>
 
 const isChDateTime = Schema.makeFilter(
 	(value: string) =>
-		Number.isNaN(Date.parse(chDateTimeToIso(value)))
+		Number.isNaN(chDateTimeToMillis(value))
 			? `\`${value}\` is not a ClickHouse DateTime — expected \`YYYY-MM-DD hh:mm:ss\` or an ISO-8601 timestamp`
 			: undefined,
 	{ title: "clickHouseDateTime" },
@@ -148,7 +208,7 @@ export const CHDateTimeUtc: Schema.Codec<DateTime.Utc, string> = Schema.String.p
 	Schema.check(isChDateTime),
 	Schema.decodeTo(Schema.DateTimeUtc, {
 		// Total by construction: the check above already proved this parses.
-		decode: SchemaGetter.transform((value: string) => DateTime.makeUnsafe(chDateTimeToIso(value))),
+		decode: SchemaGetter.transform((value: string) => DateTime.makeUnsafe(chDateTimeToMillis(value))),
 		encode: SchemaGetter.transform(chDateTimeLiteral),
 	}),
 )
@@ -200,7 +260,7 @@ const CHDateTimeLiteral = Schema.Union([CHDateTimeUtc, CHDateTimeFromDate, CHDat
 const CHDateTime64Utc: Schema.Codec<DateTime.Utc, string> = Schema.String.pipe(
 	Schema.check(isChDateTime),
 	Schema.decodeTo(Schema.DateTimeUtc, {
-		decode: SchemaGetter.transform((value: string) => DateTime.makeUnsafe(chDateTimeToIso(value))),
+		decode: SchemaGetter.transform((value: string) => DateTime.makeUnsafe(chDateTimeToMillis(value))),
 		encode: SchemaGetter.transform(chDateTime64Literal),
 	}),
 )
