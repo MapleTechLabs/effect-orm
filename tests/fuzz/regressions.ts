@@ -156,6 +156,13 @@ export const pinned: Record<string, ReadonlyArray<unknown>> = {
 	],
 	// ClickHouse 26.2 must page a DISTINCT query over generated rows correctly.
 	"generated fixtures: query results agree": [{
+		// An empty source whose Note was a constant NULL made `coalesce(Note, 'org_1')` one too, and 26.2 refuses a constant LIKE a per-row pattern.
+		fixture: { orders: [], customers: [] },
+		plan: {
+			...rows({ k: "rows", select: [["id", { k: "col", col: "Id" }]], distinct: false, orderBy: [] }),
+			where: [{ k: "match", op: "contains", l: { k: "coalesce", e: { k: "col", col: "Note" }, fallback: { k: "str", v: "org_1" } }, needle: { k: "expr", e: { k: "col", col: "OrgId" } }, insensitive: false }],
+		},
+	}, {
 		// MySQL truncates a quotient at whole 9-digit words: `99 % ((94 / 44) / -2)` is 0.72727274, not …73.
 		fixture: { orders: [{ OrgId: "org_1", Id: 1, Customer: "acme", Amount: 0, Status: "paid", Note: null, Created: Date.UTC(2026, 0, 1) }], customers: [] },
 		plan: rows({
