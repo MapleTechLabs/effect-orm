@@ -1,5 +1,23 @@
 # @maple-dev/effect-orm
 
+## 1.4.0
+
+### Minor Changes
+
+- ad27d94: `findMany` loads the relations of one level, and their `_count`s, at the same time (up to 5) instead of one after another, so it waits for fewer round trips. All `findMany` calls on one database share 4 extra connections for this; a call that finds none free loads its relations one after another, as before. Inside a transaction they always run one at a time.
+
+### Patch Changes
+
+- 3cf1c00: ClickHouse `avg`, `avgIf` and `quantile` now render as `avgOrNull`, `avgIfOrNull` and `quantileOrNull`. Plain `avg()` over no rows is `nan`, which `ifNull` and `coalesce` pass through, so `CH.coalesce(CH.avg($.DurationMs), CH.lit(0))` was typed `number` but failed to decode over an empty time range. Over no rows these are now SQL NULL, as in Postgres, SQLite and MySQL, and a fallback replaces it. Results over rows are unchanged; only the SQL text differs.
+- 8258a83: Inserts of many rows compile much faster on Postgres, MySQL, MariaDB, SQLite and D1. Each value took a detour through a named placeholder that was then searched for in the finished statement; it is now numbered as it is written. The SQL and its parameters are unchanged.
+- 8de45d2: ClickHouse `DateTime` and `DateTime64` values decode faster: the format ClickHouse sends is read directly instead of through a regex and `Date.parse`, twice per value. What is accepted and the decoded values are unchanged.
+- eee27c4: Large ClickHouse inserts compile much faster. Each value took a detour through a named placeholder that ClickHouse does not need; it is now written as its literal at once. The SQL is unchanged. A value ClickHouse has no literal for now names its row and column in the error.
+- 3ae6032: On D1, `findMany`, `findById` and `findAllBy` send up to 1,000 text or whole-number keys in one statement, as a JSON array read with `json_each`. D1 binds at most 100 values, so they sent one statement per 99 or 100 keys, one after another. The rows are unchanged, and so is every statement with 100 keys or fewer.
+- 537f31d: `findMany` no longer fails with "Maximum call stack size exceeded" when one relation returns more than about 100,000 rows, or on ClickHouse when a level has that many parents. On ClickHouse, a level with more than 50,000 keys is now read in several statements.
+- 27e13d0: `paginate` on MySQL and MariaDB seeks to the cursor through the index when the sort key has several columns in one direction. It used a row comparison, `(a, b) < (?, ?)`, for which both databases read every earlier row, so a page got slower the deeper it was. The rows and the cursors are unchanged.
+- 3cf1c00: `paginate` fixes for two silent wrong-result bugs. A query that selects a window function (`over(...)`) is now paged as a subquery: the seek used to land in the query's own `WHERE`, which runs before the window, so a running total or row number restarted on every page. A timestamp key that keeps more than milliseconds (ClickHouse `DateTime64(6)`/`DateTime64(9)`, Postgres `timestamptz`) now seeks from the database's own text for the value, selected alongside the row and not returned: a cursor rounded to the millisecond skipped the rows that shared its millisecond (descending) or repeated them, possibly forever (ascending). On Postgres, a cursor whose key values were equal (`amount` 5, `id` 5) bound one param twice in the row comparison, which Postgres refuses when the keys' types differ (`inconsistent types deduced for parameter $1`); such a page now seeks with the expanded form. New: `Dialect.keysetText`.
+- d9bf3b0: `Database.stream` and the ClickHouse HTTP client's streams handle rows a chunk at a time instead of one Effect per row and stage. The rows, their order, row indexes in decode errors and the rows delivered before a failure are unchanged. When a consumer stops a stream early, the row count given to `observeExit` now includes the rest of the last chunk read.
+
 ## 1.3.1
 
 ### Patch Changes
