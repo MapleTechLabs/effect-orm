@@ -525,7 +525,7 @@ A statement cannot read the rows of an earlier one in the same batch from JavaSc
 sent together. Make a write depend on data with a condition inside the statement
 (`insertInto(t).select(selectNoFrom(…).where(…))`).
 
-_(Backed by `src/sqlite/query-features.test.ts > batch`, `src/sqlite/d1.test.ts` and
+_(Backed by `src/sqlite/query-features.test.ts > batch`, `src/sqlite/d1.test.ts`,
 `src/database/batch-one-trip.test.ts` and `src/database/read-only.test.ts`.)_
 
 ## Batching lookups

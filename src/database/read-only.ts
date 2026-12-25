@@ -23,7 +23,7 @@ const WRITES = /\b(?:insert|update|delete|merge|into)\b/i
 // A second statement, or a comment that could stand between a function and its parenthesis.
 const HIDES = /;|--|\/\*/
 // What stands before each parenthesis: a word (with the dot of `schema.word`), or one character.
-const BEFORE_PARENTHESIS = /(\.?\s*[\p{L}\p{N}_$]+|[^\s])?\s*\(/gu
+const BEFORE_PARENTHESIS = /((?:\.\s*)?[\p{L}\p{N}_$]+|\S)?\s*\(/gu
 
 export const onlyReads = (sql: string): boolean => {
 	if (WRITES.test(sql) || HIDES.test(sql)) return false
