@@ -13,7 +13,7 @@
 import { Effect, Option } from "effect"
 import { sha256Hex, type SchemaDialect } from "../schema/entities"
 import type { RenderOptions } from "../schema/render"
-import { errorCodeOf } from "../database/sql-error"
+import { errorCodeOf, innerError } from "../database/sql-error"
 import { MigrationDriver } from "./driver"
 import { MigrateHashMismatch, MigrateLeaseHeld, MigrateSourceError, MigrateStepChanged, MigrateStepFailed, MigrateStepUncertain, type MigrateError, type MigrateSqlError } from "./errors"
 import {
@@ -191,13 +191,19 @@ const NEVER_SENT = new Set<unknown>(["ECONNREFUSED", "ConnectionRefused", "ENOTF
  */
 const knownNotToHaveRun = (error: MigrateSqlError): boolean => {
 	let current: unknown = error
+	let answered = false
+	let labelled = false
 	for (let depth = 0; depth < 8 && typeof current === "object" && current !== null; depth++) {
 		// An aborted fetch: its numeric `code` is the DOM's, not the server's.
 		if (current instanceof DOMException) return false
 		if ("code" in current && NEVER_SENT.has(current.code)) return true
-		current = "reason" in current ? current.reason : "cause" in current ? current.cause : undefined
+		// With a text `reason` the error is from a layer of the application's own, where a
+		// number, there or further in, can be a gateway's status (504). ClickHouse's client keeps its code as a string.
+		if ("reason" in current && (typeof current.reason !== "object" || current.reason === null)) labelled = true
+		if ("code" in current && !(labelled && typeof current.code === "number") && errorCodeOf({ code: current.code }) !== undefined) answered = true
+		current = innerError(current)
 	}
-	return errorCodeOf(error) !== undefined || /\bCode: \d+|DB::Exception/.test(error.message)
+	return answered || /\bCode: \d+|DB::Exception/.test(error.message)
 }
 
 /**
