@@ -215,17 +215,20 @@ const seedValue = (column: ColumnPlan, i: number, next: ColumnPlan | undefined, 
 
 /**
  * Whether rows can exist in both schemas. A new NOT NULL column without a
- * default has no value for old rows; a key over new columns only gives every
- * old row the same value; and a column whose type changes to or from DATETIME
- * or JSON has no value both types read the same. Those pairs are checked with
- * no rows.
+ * default has no value for old rows; a key needs a kept column whose seeded
+ * values differ, since a new column gives every old row the same value and a
+ * boolean has two for up to three rows; and a column whose type changes to or
+ * from DATETIME or JSON has no value both types read the same. Those pairs are
+ * checked with no rows.
  */
 const rowsFit = (before: TablePlan, after: TablePlan): boolean => {
 	const old = new Map(before.columns.map((c) => [c.name, c]))
 	if (after.columns.some((c) => !old.has(c.name) && !c.nullable && c.default === undefined)) return false
 	if (after.columns.some((c) => old.has(c.name) && old.get(c.name)!.type !== c.type && !(numeric(c.type) && numeric(old.get(c.name)!.type)))) return false
 	const allNew = (cols: ReadonlyArray<string>) => cols.length > 0 && cols.every((c) => !old.has(c))
-	return !(allNew(after.primaryKey) || after.columns.some((c) => c.unique && !old.has(c.name)) || after.indexes.some((index) => index.unique && allNew(index.columns)))
+	// A boolean whose type changes is seeded with distinct small integers instead.
+	const distinct = (name: string) => old.has(name) && !(old.get(name)!.type === "boolean" && after.columns.find((c) => c.name === name)!.type === "boolean")
+	return !(allNew(after.primaryKey) || after.columns.some((c) => c.unique && !old.has(c.name)) || after.indexes.some((index) => index.unique && !index.columns.some(distinct)))
 }
 
 interface Seed {
