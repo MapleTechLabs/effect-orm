@@ -70,7 +70,7 @@ export interface DialectClauses {
 	/** SQLite preserves branch-local ORDER BY/LIMIT by selecting from each branch. */
 	readonly wrapUnionBranches?: boolean
 	/**
-	 * Whether a union's `ORDER BY … LIMIT` is also written into its branches (see
+	 * Whether a union's `ORDER BY … LIMIT` is also written into its whole-table branches (see
 	 * `limitedBranches`). MySQL and MariaDB read every row of every branch into a
 	 * temporary table before they sort and cut it. Absent: the database stops
 	 * early by itself.

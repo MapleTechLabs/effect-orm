@@ -1643,8 +1643,10 @@ const orderedAs = (query: CHQuery<any, any, any, any>, expr: unknown): string | 
  * A union's branches, each cut to the rows its `ORDER BY … LIMIT` can return,
  * where the dialect does not do that itself: the first `limit + offset` rows of
  * the union are among the first `limit + offset` of each branch. Only for a
- * union whose keys every branch orders alike, and only the branches that are
- * plain rows: one that groups, is DISTINCT or has its own LIMIT is left as it is.
+ * union whose keys every branch orders alike, and only the branches that read
+ * one whole table. A filtered one is left as it is: given a LIMIT, the server
+ * may walk the sort key's index looking for the few rows that match, which is
+ * slower than reading the table, and nothing here knows which index it has.
  */
 const limitedBranches = (state: CHUnionQuery<any>["_state"]): ReadonlyArray<CHQuery<any, any, any, any>> => {
 	const { queries, outerOrderBySpecs: specs, outerLimitValue: limit, outerOffsetValue: offset = 0 } = state
@@ -1660,7 +1662,8 @@ const limitedBranches = (state: CHUnionQuery<any>["_state"]): ReadonlyArray<CHQu
 	if (!alike) return queries
 	return queries.map((q) => {
 		const own = q._state
-		if (own.limitValue != null || own.offsetValue != null || own.distinct !== undefined || own.groupByKeys.length > 0 || own.havingFn !== undefined) return q
+		const wholeTable = own.whereFn === undefined && own.typedJoins.length === 0 && !own.fromQuery && !own.fromUnion && own.tableFragment === undefined && own.ctes.length === 0 && !own.noFrom
+		if (!wholeTable || own.limitValue != null || own.offsetValue != null || own.distinct !== undefined || own.groupByKeys.length > 0 || own.havingFn !== undefined) return q
 		const orderByFn = ($: any) => {
 			const selected = selectRecordOf(own, $) ?? {}
 			return specs.map(([alias, direction]) => [selected[alias], direction] as const)

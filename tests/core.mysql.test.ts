@@ -49,7 +49,8 @@ for (const [server, dialect] of [[mysqlServer, MySQL.mysqlDialect], [mariadbServ
 			const unions = [
 				MySQL.unionAll(select(A), select(B as unknown as typeof A)).orderBy(["at", "desc"], ["id", "asc"]),
 				MySQL.unionAll(select(A), select(B as unknown as typeof A)).orderBy(["n", "asc"], ["at", "desc"], ["id", "desc"]),
-				MySQL.unionAll(select(A).where(($) => [$.id.lt(20)]), select(A).where(($) => [$.id.gte(20)])).orderBy(["key", "asc"], ["id", "asc"]),
+				MySQL.unionAll(select(A), select(A)).orderBy(["key", "asc"], ["id", "asc"]),
+				MySQL.unionAll(select(A), select(B as unknown as typeof A).where(($) => [$.id.gte(20)])).orderBy(["at", "asc"], ["id", "desc"]),
 				MySQL.unionAll(select(A).orderBy(["id", "asc"]).limit(7), select(B as unknown as typeof A).where(($) => [$.id.eq(-1)])).orderBy(["n", "desc"], ["id", "asc"]),
 			]
 			for (const union of unions) {

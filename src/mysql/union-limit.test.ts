@@ -45,6 +45,27 @@ describe("a union's ORDER BY and LIMIT on MySQL", () => {
 		expect(limits(union(rows(Comments).groupBy("id", "key", "note", "at", "seen")))).toBe(2)
 	})
 
+	it("leave a branch that filters or joins exactly as it was", () => {
+		const whole = { ...MySQL.mysqlDialect, clauses: { ...MySQL.mysqlDialect.clauses, limitUnionBranches: false } }
+		const feed = (...branches: [ReturnType<typeof rows>, ReturnType<typeof rows>]) => MySQL.unionAll(...branches).orderBy(["at", "desc"], ["id", "asc"]).limit(5)
+		const filtered = (table: typeof Posts | typeof Comments) => rows(table).where(($) => [$.key.eq("a")])
+		const both = feed(filtered(Posts), filtered(Comments))
+		expect(compile(both)).toBe(compile(both, whole))
+		expect(limits(compile(both))).toBe(1)
+
+		const joined = MySQL.from(Posts).innerJoin(Comments, "c", (p, c) => p.id.eq(c.id)).select(($) => ({ id: $.id, at: $.at }))
+		const joins = MySQL.unionAll(joined, joined).orderBy(["at", "desc"]).limit(5)
+		expect(compile(joins)).toBe(compile(joins, whole))
+
+		const derived = MySQL.fromQuery(filtered(Posts), "p").select("id", "at")
+		const sources = MySQL.unionAll(derived, derived).orderBy(["at", "desc"]).limit(5)
+		expect(compile(sources)).toBe(compile(sources, whole))
+
+		const one = compile(feed(rows(Posts), filtered(Comments)))
+		expect(one).toContain("FROM posts ORDER BY posts.created_at DESC, posts.id ASC LIMIT 5 )")
+		expect(limits(one)).toBe(2)
+	})
+
 	it("take a short varchar only from one table, and never other text or an expression", () => {
 		const by = (alias: "key" | "note", a: typeof Posts, b: typeof Posts | typeof Comments) => limits(compile(MySQL.unionAll(rows(a), rows(b)).orderBy([alias, "asc"]).limit(5)))
 		expect(by("key", Posts, Posts)).toBe(3)
