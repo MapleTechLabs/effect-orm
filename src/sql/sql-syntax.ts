@@ -47,6 +47,8 @@ export interface SqlSyntax {
 	 * a JSON string, so the value is `CAST(? AS JSON)`.
 	 */
 	readonly comparisonCast?: (sqlType: string) => string | undefined
+	/** True when a long list of keys is bound as one JSON array and read with `json_each` (D1, which binds at most 100 values). */
+	readonly jsonKeyList?: boolean
 	/** Text concatenation of SQL operands, where it is not `||` (MySQL, whose `||` is OR). */
 	readonly concat?: (parts: ReadonlyArray<string>) => string
 	/** One identifier (a column, alias, table or schema name), quoted as needed. */

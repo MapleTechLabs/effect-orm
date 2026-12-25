@@ -18,6 +18,7 @@ import type { ParamsSatisfied } from "../ch/expr"
 import type { CHQuery, NeedsSelect } from "../ch/query"
 import type { ColumnDefs } from "../ch/types"
 import { Database, TransactionOpen } from "./database"
+import { chunks, keyBatches, keyIn } from "./key-list"
 import type { DatabaseError } from "./errors"
 
 /** The errors of one batched lookup, besides `NoSuchElementError` for `findById`. */
@@ -119,7 +120,8 @@ const resolverFor = (query: CHQuery<any, any, any, any, any>, key: string) => {
 				const params = entries[0].request.params as Record<string, unknown>
 				// A dialect with a bound-parameter limit (D1: 100) would refuse one
 				// statement for a large batch, so the keys go in chunks that leave
-				// room for the params the query binds itself. Chunks run in turn, on
+				// room for the params the query binds itself, or on D1 as JSON, up to
+				// 1,000 in one value (`keyIn`). Chunks run in turn, on
 				// the batch's own connection or transaction. Each key is in one
 				// chunk, so its rows keep the query's ORDER BY.
 				const style = db.dialect.params
@@ -131,9 +133,11 @@ const resolverFor = (query: CHQuery<any, any, any, any, any>, key: string) => {
 					size = Math.max(1, style.maxParameters - base.parameters.length)
 				}
 				const rows: Array<Record<string, unknown>> = []
-				for (let start = 0; start < values.length; start += size) {
-					const chunk = values.slice(start, start + size)
-					const sent = yield* db.run(query.where(($: any) => [$[key].in_(...chunk)]) as never, params as never)
+				const queryFor = (batch: ReadonlyArray<unknown>) => query.where(($: any) => [keyIn($[key], batch)])
+				const compile = (batch: ReadonlyArray<unknown>) => compileCH(queryFor(batch) as never, params as never, { dialect: db.dialect })
+				const batches = (yield* keyBatches(db.dialect, values, size, compile)) ?? chunks(values, size)
+				for (const batch of batches) {
+					const sent = yield* db.run(queryFor(batch) as never, params as never)
 					for (const row of sent as ReadonlyArray<Record<string, unknown>>) rows.push(row)
 				}
 				const byKey = MutableHashMap.empty<unknown, Array<Record<string, unknown>>>()

@@ -1,6 +1,5 @@
 // Batched lookups on SQLite and D1. D1 binds at most 100 values per statement,
-// so a large batch goes in chunks that each fit, with room for the query's own
-// params; SQLite's limit is far above any batch here, so it sends one.
+// so a large batch goes as one JSON array; SQLite's limit is far above any batch here, so it sends one.
 
 import * as D1Client from "@effect/sql-d1/D1Client"
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient"
@@ -41,7 +40,7 @@ const lookups = (dialect: Dialect, client: Layer.Layer<SqlClient.SqlClient, unkn
 		}).pipe(Effect.provide(client)),
 	)
 
-it("splits a D1 batch over the 100-binding limit into statements that each fit", async () => {
+it("sends a D1 batch over the 100-binding limit as one JSON value", async () => {
 	const mf = new Miniflare({
 		modules: true,
 		script: "export default { fetch() { return new Response('resolver test') } }",
@@ -52,8 +51,8 @@ it("splits a D1 batch over the 100-binding limit into statements that each fit",
 		const binding = await mf.getD1Database("DB")
 		const { found, statements } = await lookups(SQLite.d1Dialect, D1Client.layer({ db: binding }))
 		expect(found).toEqual(ids.filter((id) => id % 2 === 0).map((id) => ({ id, name: `u${id}` })))
-		// 125 keys plus the tenant param: 99 keys per statement.
-		expect(statements).toHaveLength(2)
+		// 125 keys plus the tenant param.
+		expect(statements).toHaveLength(1)
 		for (const sql of statements) expect(sql.split("?").length - 1).toBeLessThanOrEqual(100)
 	} finally {
 		await mf.dispose()

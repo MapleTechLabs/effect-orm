@@ -83,6 +83,7 @@ export const sqliteDialect: Dialect<"sqlite"> = {
 export const d1Dialect: Dialect<"sqlite"> = {
 	...sqliteDialect,
 	name: "d1",
+	jsonKeyList: true,
 	params: { ...sqliteDialect.params, _tag: "bind", placeholder: () => "?", reuse: false, maxParameters: 100 },
 	transactions: noTransactions,
 }
