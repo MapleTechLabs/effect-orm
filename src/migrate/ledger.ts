@@ -31,7 +31,26 @@ const q = quoteClickHouseString
 // Written at once. Where `async_insert` is on (the default on recent servers)
 // ClickHouse holds a small insert back to group it with others, some 50 ms for
 // each row here, and may report it done before it is stored.
-const DIRECT = "SETTINGS async_insert = 0"
+const DIRECT = "SETTINGS async_insert = 0 "
+
+/** Whether the server refused a setting because the user's profile pins it (SETTING_CONSTRAINT_VIOLATION). */
+const pinnedSetting = (error: unknown): boolean => {
+	let at: unknown = error
+	for (let depth = 0; depth < 8 && typeof at === "object" && at !== null; depth++) {
+		const { cause, code, message } = at as { readonly cause?: unknown; readonly code?: unknown; readonly message?: unknown }
+		if (String(code) === "452" || String(message).includes("SETTING_CONSTRAINT_VIOLATION")) return true
+		at = cause
+	}
+	return false
+}
+
+/** Insert one ledger row at once, or as the user's profile has it where that may not be changed. */
+const insertRow = (into: string, values: string) =>
+	Effect.gen(function* () {
+		const driver = yield* MigrationDriver
+		const insert = (settings: string) => driver.execute(`INSERT INTO ${into} ${settings}VALUES (${values})`)
+		yield* insert(DIRECT).pipe(Effect.catchIf(pinnedSetting, () => insert("")))
+	})
 
 const ledgerEngine = (options: RenderOptions, version: string): string =>
 	options.replicated === undefined
@@ -99,18 +118,15 @@ const nextSeq = (): number => {
 }
 
 export const recordStep = (name: string, step: string, sqlHash: string, state: StepState) =>
-	Effect.gen(function* () {
-		const driver = yield* MigrationDriver
-		yield* driver.execute(
-			`INSERT INTO ${LEDGER_TABLES.steps} (name, step, sql_hash, state, seq) ${DIRECT} VALUES (${q(name)}, ${q(step)}, ${q(sqlHash)}, ${q(state)}, ${nextSeq()})`,
-		)
-	})
+	Effect.suspend(() =>
+		insertRow(
+			`${LEDGER_TABLES.steps} (name, step, sql_hash, state, seq)`,
+			`${q(name)}, ${q(step)}, ${q(sqlHash)}, ${q(state)}, ${nextSeq()}`,
+		),
+	)
 
 export const recordMigration = (name: string, hash: string) =>
-	Effect.gen(function* () {
-		const driver = yield* MigrationDriver
-		yield* driver.execute(`INSERT INTO ${LEDGER_TABLES.migrations} (name, hash) ${DIRECT} VALUES (${q(name)}, ${q(hash)})`)
-	})
+	insertRow(`${LEDGER_TABLES.migrations} (name, hash)`, `${q(name)}, ${q(hash)}`)
 
 export interface LeaseRow {
 	readonly owner: string
@@ -127,9 +143,7 @@ export const readLiveLeases = Effect.gen(function* () {
 })
 
 export const writeLease = (owner: string, seconds: number) =>
-	Effect.gen(function* () {
-		const driver = yield* MigrationDriver
-		yield* driver.execute(
-			`INSERT INTO ${LEDGER_TABLES.lease} (owner, expires_at) ${DIRECT} VALUES (${q(owner)}, now64(3) + toIntervalSecond(${Math.max(0, Math.trunc(seconds))}))`,
-		)
-	})
+	insertRow(
+		`${LEDGER_TABLES.lease} (owner, expires_at)`,
+		`${q(owner)}, now64(3) + toIntervalSecond(${Math.max(0, Math.trunc(seconds))})`,
+	)

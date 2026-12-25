@@ -119,6 +119,40 @@ describe("migrate", () => {
 			)
 		})
 
+		it("migrates as a user whose profile pins async_insert", async () => {
+			await Effect.runPromise(
+				withDatabase(
+					Effect.gen(function* () {
+						const admin = yield* ClickhouseClient.ClickhouseClient
+						const [current] = yield* admin.unsafe<{ name: string }>("SELECT currentDatabase() AS name")
+						const database = current!.name
+						const pinned = `${database}_pinned`
+						const run = (statement: string) => admin.asCommand(admin.unsafe(statement))
+						yield* run(`CREATE USER ${pinned} IDENTIFIED BY 'pinned' SETTINGS async_insert = 1 CONST`)
+						yield* Effect.gen(function* () {
+							yield* run(`GRANT SELECT, INSERT, CREATE TABLE ON ${database}.* TO ${pinned}`)
+							const sql = yield* ClickhouseClient.ClickhouseClient
+							const driver = Migrate.fromSqlClient(sql, { command: sql.asCommand })
+							const first = yield* generated([], [Events], [S.ORIGIN_ID])
+							const migrations = yield* Migrate.fromRecord({ "20261003000000_init": first.input })
+							yield* Effect.gen(function* () {
+								expect(yield* Migrate.run({ migrations })).toHaveLength(1)
+								expect((yield* Migrate.status(migrations)).map((s) => s.state)).toEqual(["applied"])
+							}).pipe(Effect.provideService(Migrate.MigrationDriver, driver))
+							// The setting really is refused for this user.
+							const direct = yield* Effect.flip(
+								driver.execute("INSERT INTO events (OrgId, Timestamp, Name) SETTINGS async_insert = 0 VALUES ('o', now64(3), 'a')"),
+							)
+							expect(direct.message).toContain("async_insert")
+						}).pipe(
+							Effect.provide(ClickhouseClient.layer({ url: endpoint!, username: pinned, password: "pinned", database })),
+							Effect.ensuring(Effect.orDie(run(`DROP USER IF EXISTS ${pinned}`))),
+						)
+					}),
+				),
+			)
+		})
+
 		it("applies an additive change and recreates the changed view", async () => {
 			await Effect.runPromise(
 				withDatabase(
