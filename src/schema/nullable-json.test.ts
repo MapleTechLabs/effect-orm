@@ -1,6 +1,6 @@
 // `null` in a nullable JSON column is SQL NULL, also where the JSON schema takes `null` itself.
 import { DatabaseSync } from "node:sqlite"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema, SchemaGetter } from "effect"
 import { expect, it } from "vitest"
 import * as CH from "../clickhouse"
 import * as MySQL from "../mysql"
@@ -45,5 +45,38 @@ it("MySQL and ClickHouse: null is not encoded as JSON text", () => {
 			expect(Schema.decodeUnknownSync(schema)("null")).toBe(null)
 			expect(Schema.decodeUnknownSync(schema)(null)).toBe(null)
 		}
+	}
+})
+
+it("a codec that reads NULL as a value of its own still does", async () => {
+	const option = Schema.OptionFromNullOr(Schema.String)
+	for (const type of [
+		PG.nullable(PG.custom("text", option)),
+		SQLite.nullable(SQLite.custom("text", option)),
+		MySQL.nullable(MySQL.custom("text", option)),
+		CH.nullable(CH.custom("String", option)),
+	]) {
+		expect(Schema.decodeUnknownSync(type.schema)(null)).toEqual(Option.none())
+		for (const value of [Option.none(), null]) expect(Schema.encodeUnknownSync(type.schema)(value)).toBe(null)
+	}
+
+	const Tags = Schema.NullOr(Schema.Array(Schema.String)).pipe(
+		Schema.decodeTo(Schema.Array(Schema.String), {
+			decode: SchemaGetter.transform((tags: ReadonlyArray<string> | null) => tags ?? []),
+			encode: SchemaGetter.transform((tags: ReadonlyArray<string>) => tags),
+		}),
+	)
+	const people = PG.table("people", { columns: { id: PG.int4, nick: PG.nullable(PG.custom("text", option)), tags: PG.nullable(PG.jsonb(Tags)) }, primaryKey: ["id"] })
+	const db = await openPglite()
+	try {
+		await db.exec("CREATE TABLE people (id int4 PRIMARY KEY, nick text, tags jsonb)")
+		const insert = PG.compileUnsafe(PG.insertInto(people).values([{ id: 1, nick: Option.none(), tags: null }]))
+		await db.query(insert.sql, [...insert.parameters])
+		expect((await db.query("SELECT nick, tags IS NULL AS missing FROM people")).rows).toEqual([{ nick: null, missing: true }])
+		const all = PG.compileUnsafe(PG.from(people).select("nick", "tags"))
+		const { rows } = await db.query<Record<string, unknown>>(all.sql, [...all.parameters])
+		expect(await Effect.runPromise(all.decodeRows(rows))).toEqual([{ nick: Option.none(), tags: [] }])
+	} finally {
+		await db.close()
 	}
 })
