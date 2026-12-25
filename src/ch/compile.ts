@@ -1438,9 +1438,14 @@ function synthesizeColumns(exprs: Record<string, unknown>): ColumnDefs {
 	return synthesized
 }
 
-/** Built-in DateTime expressions accept the same comparison values as columns. */
+/**
+ * Built-in DateTime expressions accept the same comparison values as columns.
+ * `param.dateTime` has ClickHouse's `DateTime` codec on every dialect, but only
+ * ClickHouse's `DateTime` is whole seconds: another dialect writes the value as
+ * it writes the param.
+ */
 function derivedLiteralSchema(schema: Schema.Codec<any, any>): Schema.Codec<any, any> {
-	if (schema.ast === dateTime.schema.ast) return dateTime.literalSchema
+	if (schema.ast === dateTime.schema.ast) return currentDialect().paramCodecs?.dateTime ?? dateTime.literalSchema
 	if (schema.ast === dateTime64.schema.ast) return dateTime64.literalSchema
 	// Preserve custom outer transformations; only unwrap a plain union.
 	if (schema.ast._tag === "Union" && schema.ast.encoding === undefined) {
