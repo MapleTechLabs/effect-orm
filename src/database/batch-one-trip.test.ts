@@ -3,7 +3,7 @@
 // for it here: the real statements and transactions, with each trip recorded.
 
 import { assert, expect, layer } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import type { Statement } from "effect/sql/Statement"
 import * as Db from "../database"
@@ -45,11 +45,15 @@ const setup = (driver: string) =>
 	})
 
 layer(pgliteLayer(), { excludeTestServices: true })("batch in one round trip", (it) => {
-	it.effect("sends reads together, with no transaction around them", () =>
+	it.effect("sends reads together inside the client's own transaction, with the BEGIN it was given", () =>
 		Effect.gen(function* () {
 			const { db, trips } = yield* setup("pg")
-			expect(yield* db.batch([item(1), item(3), item(2)])).toEqual([[{ id: 1, n: 10 }], [], [{ id: 2, n: 20 }]])
-			expect(trips).toEqual([["SELECT", "SELECT", "SELECT"]])
+			const level = PG.selectNoFrom(() => ({ level: PG.rawExpr("current_setting('transaction_isolation')", PG.text) }))
+			const rows = yield* db
+				.batch([item(1), item(3), level])
+				.pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN ISOLATION LEVEL REPEATABLE READ"))
+			expect(rows).toEqual([[{ id: 1, n: 10 }], [], [{ level: "repeatable read" }]])
+			expect(trips).toEqual(["transaction", ["SELECT", "SELECT", "SELECT"]])
 		}),
 	)
 
@@ -70,34 +74,6 @@ layer(pgliteLayer(), { excludeTestServices: true })("batch in one round trip", (
 			expect(refused.reason).toBe("UniqueViolation")
 			const undecodable = yield* Effect.flip(db.batch([setTo(1, 11), PG.from(Mistyped).select("n")]))
 			expect(undecodable._tag).toContain("CompiledQueryDecodeError")
-			expect(yield* values).toEqual([10, 20])
-		}),
-	)
-
-	it.effect("keeps handwritten SQL in a transaction, as it may write", () =>
-		Effect.gen(function* () {
-			const { db, trips, values } = yield* setup("pg")
-			const written = PG.rawCompiledQuery<{ readonly n: string }>({
-				sql: `UPDATE items SET n = 11 WHERE id = 1 RETURNING n`,
-				tenantScope: "cross-tenant",
-				reason: "test",
-				justification: "a write that returns rows",
-				rowSchema: Schema.Struct({ n: Schema.String }),
-			})
-			const undecodable = yield* Effect.flip(db.batch([written, item(2)]))
-			expect(undecodable._tag).toContain("CompiledQueryDecodeError")
-			expect(trips).toEqual(["transaction", ["UPDATE", "SELECT"]])
-			expect(yield* values).toEqual([10, 20])
-		}),
-	)
-
-	it.effect("keeps a built query in a transaction when SQL inside it may write", () =>
-		Effect.gen(function* () {
-			const { db, trips, values } = yield* setup("pg")
-			const writes = PG.from(Items).select("id").withCTE("changed", "UPDATE items SET n = 11 WHERE id = 1 RETURNING id")
-			const undecodable = yield* Effect.flip(db.batch([writes, PG.from(Mistyped).select("n")]))
-			expect(undecodable._tag).toContain("CompiledQueryDecodeError")
-			expect(trips).toEqual(["transaction", ["WITH", "SELECT"]])
 			expect(yield* values).toEqual([10, 20])
 		}),
 	)

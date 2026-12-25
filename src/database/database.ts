@@ -33,7 +33,6 @@ import {
 	TransactionUnsupported,
 	type TransactionError,
 } from "./errors"
-import { onlyReads } from "./read-only"
 import { isSqlTemplate, renderTemplate, type SqlTemplate } from "./sql"
 import { errorCodeOf, firstLine, reasonOf, sqlStateOf, toDatabaseError } from "./sql-error"
 import { traceBatch, traceStatement, traceStream, type StatementObservation, type TraceOptions, type TracedStatement } from "./tracing"
@@ -641,23 +640,12 @@ export const fromSqlClient = <Functions extends string = string>(
 						: Effect.flatMap(rows(query), (wire) => query.decodeRows(wire)),
 				),
 			)
-		// Rows are decoded after the statements ran, so writes stay in a
-		// transaction: a row that does not decode rolls them back. Reads have
-		// nothing to roll back, and need no BEGIN and COMMIT of their own.
-		// What may write counts as a write: handwritten SQL, which says it is a select
-		// unless told otherwise, and a built select with anything unknown in it.
-		const inOneTrip = (compiled: ReadonlyArray<CompiledQuery<any, any>>) =>
-			Effect.flatMap(Effect.serviceOption(sql.transactionService), (open) =>
-				Option.isNone(open) &&
-				compiled.every((statement) => statement.kind === "select" && statement.rawSql === undefined && onlyReads(statement.sql))
-					? viaBatch(compiled)
-					: transaction(viaBatch(compiled)),
-			)
 		return Effect.flatMap(prepared, (compiled): Effect.Effect<unknown, unknown, unknown> =>
 			typeof nativeBatch === "function" && capabilities.support === "none"
 				? viaBatch(compiled)
 				: oneTrip && compiled.length > 1
-					? inOneTrip(compiled)
+					? // Reads too: the client's transaction may carry an isolation level or a role.
+						transaction(viaBatch(compiled))
 					: inTransaction(compiled),
 		).pipe(
 			Effect.withSpan("effect_orm.batch", { attributes: { "db.operation.batch.size": list.length } }),
