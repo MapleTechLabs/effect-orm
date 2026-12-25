@@ -129,7 +129,7 @@ layer(Live, { excludeTestServices: true })("Request batching on PGlite", (it) =>
 	// service that keeps its client to itself leaves none in the context to ask.
 	const userById = Db.findById(CH.from(Users).select("id", "name").crossTenant(), { key: "id" })
 	const both = [{ id: 1, name: "Ann" }, { id: 2, name: "Bob" }]
-	const withoutClient = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+	const withoutClient = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
 		Effect.updateContext(effect, (context: Context.Context<R>) => Context.omit(SqlClient.SqlClient)(context as Context.Context<SqlClient.SqlClient>) as Context.Context<R>)
 	const transactions = (sql: SqlClient.SqlClient, db: Db.DatabaseApi) => ({
 		"sql.withTransaction": <A, E, R>(body: Effect.Effect<A, E, R>) => sql.withTransaction(body),
@@ -137,7 +137,7 @@ layer(Live, { excludeTestServices: true })("Request batching on PGlite", (it) =>
 	})
 	for (const name of ["sql.withTransaction", "db.transaction"] as const) {
 		for (const client of ["no client", "the client"] as const) {
-			const scenario = <A, E, R>(effect: Effect.Effect<A, E, R>) => (client === "no client" ? withoutClient(effect) : effect)
+			const scenario = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => (client === "no client" ? withoutClient(effect) : effect)
 
 			it.effect(`${name}, ${client} in context: a lookup inside shares no batch with one outside`, () =>
 				Effect.gen(function* () {
