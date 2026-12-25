@@ -125,19 +125,32 @@ export const recordMigration = (name: string, hash: string) =>
 export interface LeaseRow {
 	readonly owner: string
 	readonly expiresAt: string
+	/** When the owner took it, in milliseconds since 1970 on the server's clock. */
+	readonly takenAt: string
 }
 
-/** Leases that have not expired, oldest first. */
+/**
+ * Leases that have not expired, the one taken first leading. `written_at` says
+ * when a lease was taken: a renewal keeps it, so the renewal is the row with
+ * the later expiry, and a release has a later `written_at`.
+ */
 export const readLiveLeases = Effect.gen(function* () {
 	const driver = yield* MigrationDriver
 	const rows = yield* driver.query(
-		`SELECT owner, toString(expires_at) AS expires FROM ${LEDGER_TABLES.lease} FINAL WHERE expires_at > now64(3) ORDER BY written_at, owner`,
+		`SELECT owner, toString(argMax(expires_at, (written_at, expires_at))) AS expires, toString(toUnixTimestamp64Milli(max(written_at))) AS taken FROM ${LEDGER_TABLES.lease} GROUP BY owner HAVING argMax(expires_at, (written_at, expires_at)) > now64(3) ORDER BY max(written_at), owner`,
 	)
-	return rows.map((row): LeaseRow => ({ owner: String(row.owner), expiresAt: String(row.expires) }))
+	return rows.map((row): LeaseRow => ({ owner: String(row.owner), expiresAt: String(row.expires), takenAt: String(row.taken) }))
 })
 
+const expiry = (seconds: number) => `now64(3) + toIntervalSecond(${Math.max(0, Math.trunc(seconds))})`
+
+/** Take a lease now, or release it with 0 seconds. */
 export const writeLease = (owner: string, seconds: number) =>
+	insertRow(`${LEDGER_TABLES.lease} (owner, expires_at)`, `${q(owner)}, ${expiry(seconds)}`)
+
+/** Extend a lease without making it look like a newer one. */
+export const renewLease = (owner: string, seconds: number, takenAt: string) =>
 	insertRow(
-		`${LEDGER_TABLES.lease} (owner, expires_at)`,
-		`${q(owner)}, now64(3) + toIntervalSecond(${Math.max(0, Math.trunc(seconds))})`,
+		`${LEDGER_TABLES.lease} (owner, expires_at, written_at)`,
+		`${q(owner)}, ${expiry(seconds)}, fromUnixTimestamp64Milli(toInt64(${takenAt}))`,
 	)

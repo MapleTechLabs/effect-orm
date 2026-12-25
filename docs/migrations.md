@@ -305,7 +305,8 @@ How a run behaves:
 - **A lease** in `_effect_orm_migration_lease` stops a second run while one is active: it fails
   with `MigrateLeaseHeld`, naming the `owner` and when the lease expires. `run` takes `owner` (a
   name for this run; random by default) and `leaseSeconds`; each finished statement renews the
-  lease. It is best effort: two runs starting in the same instant can both proceed. Serialize
+  lease. It is best effort: a run waits 100 ms for the leases of others to show up, so two runs
+  starting together can both proceed where an insert or a replica takes longer. Serialize
   deploys if that matters.
 - **A rejected statement** fails the run with `MigrateStepFailed` (`migration`, `step`, `sql`, the
   server's error as `cause`). Rerunning resumes at that statement.
