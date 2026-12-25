@@ -300,6 +300,11 @@ Db.transaction(body)                                           // data-first
 - **Nesting.** A `transaction` inside another becomes a savepoint. A failed inner one rolls
   back to its savepoint, and the outer one continues if you catch the error. A nested
   `sql.withTransaction` and a nested `Db.transaction` share one counter.
+- **A caught error.** Catching a failed statement does not always save the transaction. Postgres
+  refuses to commit it, and `transaction` fails with `TransactionCommitFailed`; put a statement
+  that may fail in a nested transaction. A deadlock on MySQL or MariaDB rolls back everything,
+  nested or not: later statements are refused, and `transaction` fails with the deadlock's
+  `DatabaseError`, which `retry: "contention"` retries.
 - **Interruption.** BEGIN cannot be interrupted halfway; the body can, and interruption rolls
   back before the connection goes back to the pool.
 
