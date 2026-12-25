@@ -144,10 +144,47 @@ export const balances = PG.from(Lines)
 - `add`, `sub`, `mul`, `sum`, `sumIf`, `min`, `max` and windows over them give a `bigint`.
 - A `bigint` does not mix with a `number`, which may be rounded already: `$.debit.add(1)` is a type
   error, and `$.debit.add(1n)` is not. `PG.lit(0n)` is a `bigint` literal.
-- `div`, `mod` and `avg` are left out, since a fraction is no `bigint`. Write the rounding you want
-  with [`rawExpr`](./extending.md) and a column type.
+- `div`, `mod` and `avg` are left out, since a fraction is no `bigint`. Use `divRound` and `avgRound`
+  below, which say how to round.
 - A number from the driver is read only while it is a safe integer. Past 2^53 it was rounded on the
   way, so the row fails to decode instead.
+
+### Exact division
+
+`divRound` and `avgRound` divide exactly and round once, and `allocate` splits a total into parts
+that add up to it:
+
+```ts title="postgres-exact-division.ts"
+import * as PG from "@maple-dev/effect-orm/postgres"
+
+const Lines = PG.table("invoice_lines", {
+	columns: { id: PG.int4, invoice: PG.text, net: PG.int8Exact, freight: PG.int8Exact },
+	primaryKey: ["id"],
+})
+
+// { vat: bigint; share: string; freight: bigint }
+export const lines = PG.from(Lines).select(($) => ({
+	vat: PG.divRound($.net.mul(25n), 100n),
+	share: PG.divRound($.net, 10_000n, { scale: 2, mode: "half-even" }),
+	freight: PG.allocate($.freight, $.net, { partitionBy: [$.invoice], orderBy: [[$.id, "asc"]] }),
+}))
+
+// { invoice: string; average: bigint | null }
+export const averages = PG.from(Lines)
+	.select(($) => ({ invoice: $.invoice, average: PG.avgRound($.net) }))
+	.groupBy("invoice")
+```
+
+- Postgres' `/` keeps some 16 significant digits, so `round(a / b)` rounds twice, and can be one unit
+  off for large numbers. These round once, at any size.
+- `mode` is one of Effect's `BigDecimal.RoundingMode`s. The default is `half-from-zero`, as Postgres'
+  `round` has it.
+- With a `scale` the result is decimal text (`"0.33"`), since no `bigint` holds a fraction.
+- A divisor of 0 fails the statement, as `/` does. `PG.nullIf(divisor, 0n)` gives `null` instead.
+- The parts of `allocate` add up to `total` in each partition, and each is less than one unit from its
+  exact share. 100 split by three equal weights is 33, 34 and 33. Order by a key, so the same row gets
+  what is left over every time. `total` must be the same on every row of a partition. A `null` weight
+  is 0, and weights that add up to 0 fail the statement.
 
 ## Enums
 
@@ -302,6 +339,8 @@ await db.close()
 | `count()`, `countDistinct(x)` | `count(*)`, `count(DISTINCT x)` | |
 | `countIf(c)`, `sumIf(x, c)` | `count(*) FILTER (WHERE c)`, `sum(x) FILTER (WHERE c)` | ClickHouse's `-If` combinators |
 | `sum`, `avg`, `min`, `max` | same | `null` over no rows, where ClickHouse returns `0` for `sum` |
+| `divRound(a, b, { mode?, scale? })`, `avgRound(x, { mode?, scale? })` | `div`, `mod` and a `CASE` | For `bigint`s; see [Exact division](#exact-division) |
+| `allocate(total, weight, { partitionBy?, orderBy })` | a difference of two running shares | Parts that add up to `total` |
 | `percentileCont(f, x)` | `percentile_cont(f) WITHIN GROUP (ORDER BY x)` | Interpolated |
 | `arrayAgg(x)` | `array_agg(x)` | `null` over no rows |
 | `dateTrunc(unit, ts)` | `date_trunc(unit, ts, 'UTC')` | UTC buckets; `unit` is `second` to `year`; Postgres 12+ |

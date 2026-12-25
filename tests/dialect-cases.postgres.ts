@@ -119,6 +119,20 @@ export const postgresCases: readonly PostgresCase[] = [
 		],
 	},
 	{
+		id: "exact-division",
+		covers: pg("divRound", "avgRound", "allocate"),
+		build: () =>
+			PG.compileUnsafe(
+				PG.from(typed).select(($) => ({
+					third: PG.divRound($.Exact, 3n),
+					text: PG.divRound(-1n, 3n, { scale: 2, mode: "floor" }),
+					part: PG.allocate($.Exact, $.Exact, { orderBy: [[$.Exact, "asc"]] }),
+				})),
+				{},
+			),
+		expected: [],
+	},
+	{
 		id: "window-functions",
 		covers: pg("over", "lead", "lag", "rowNumber", "rank", "denseRank", "firstValue", "lastValue"),
 		build: () =>

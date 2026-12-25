@@ -41,7 +41,7 @@ export interface CompiledWindowSpec<P = never> {
 }
 
 /** The params of a window spec's partition, order and frame expressions. */
-type SpecParams<S extends WindowSpec> =
+export type WindowSpecParams<S extends WindowSpec> =
 	| ParamsIn<NonNullable<S["partitionBy"]>[number]>
 	| ParamsIn<NonNullable<S["orderBy"]>[number][0]>
 	| ParamsIn<S["frame"]>
@@ -76,7 +76,7 @@ export function rangeBetween<Q1 = never, Q2 = never>(
 	return { type: "RangeBetween", start, end }
 }
 
-export function windowSpec<const S extends WindowSpec>(spec: S): CompiledWindowSpec<SpecParams<S>> {
+export function windowSpec<const S extends WindowSpec>(spec: S): CompiledWindowSpec<WindowSpecParams<S>> {
 	return {
 		_brand: "WindowSpec",
 		get sql() {

@@ -589,7 +589,9 @@ one-dimensional array literal (`{a,"b c",NULL}`), the form enum arrays arrive in
 ### Functions
 
 `count()`, `countDistinct(x)`, `countIf(c)`, `sum(x)`, `sumIf(x, c)`, `avg(x)`, `min(x)`,
-`max(x)`, `percentileCont(f, x)`, `arrayAgg(x)`, `dateTrunc(unit, ts)` (`DateTruncUnit` is the
+`max(x)`, `divRound(a, b, options?)`, `avgRound(x, options?)` and `allocate(total, weight, spec)`
+([exact division](./postgres.md#exact-division) of `bigint`s; the types `RoundingMode`, `RoundingOptions` and
+`AllocateSpec` spell their options), `percentileCont(f, x)`, `arrayAgg(x)`, `dateTrunc(unit, ts)` (`DateTruncUnit` is the
 unit union), `dateBin(seconds, ts)`, `now()`, `lower(x)`, `upper(x)`, `length(x)`,
 `coalesce(x, fallback)`, `nullIf(x, value)`, `jsonText(x, key)`, `greatest(a, ...)`, `least(a, ...)`,
 `jsonPath(x, ...keys)`, `jsonPathText(x, ...keys)`, `jsonContains(x, part)`, `jsonSet(x, keys, value)`
