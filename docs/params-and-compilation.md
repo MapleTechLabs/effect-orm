@@ -342,6 +342,7 @@ than `1`/`0`.
 | `clauses.derivedTableAlias` | Whether a subquery in FROM needs an alias |
 | `clauses.groupByAlias` | Whether GROUP BY resolves select aliases; if not, keys are written by position |
 | `clauses.parenthesizeUnionBranches` | Whether each `UNION ALL` branch is wrapped in parentheses |
+| `clauses.limitUnionBranches` | Whether a union's `ORDER BY … LIMIT` is also written into its whole-table branches (MySQL, MariaDB) |
 | `paramCodecs` | Per-kind codec overrides for `param.*` |
 
 ### The dialect in Effect context

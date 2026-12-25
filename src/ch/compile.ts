@@ -1634,6 +1634,57 @@ function mixedNumberColumns(queries: ReadonlyArray<CHQuery<any, any, any, any>>,
 	return casts
 }
 
+/** Column types MySQL and MariaDB order the same way in a table and in a union of it. */
+const ORDERED_ALIKE = /^(tinyint|smallint|int|int unsigned|bigint|boolean|double|date|datetime\(3\)|decimal\(\d+,\d+\))$/
+
+/**
+ * The declared type an order key is ordered as, or `undefined` when a branch
+ * might order it unlike the union: keys that agree in every branch sort alike
+ * there. Text never does: its collation is not declared, and a column declared
+ * `varchar` may be an ENUM, which its table sorts by position.
+ */
+const orderedAs = (expr: unknown): string | undefined => {
+	if (!isExprLike(expr)) return undefined
+	const type = columnTypeOf(expr as Expr<any>)
+	return type !== undefined && plainColumn(expr.toFragment()) !== undefined && ORDERED_ALIKE.test(type.sql) ? type.sql : undefined
+}
+
+/** The most rows a branch is cut to. A page near a large table's end sorts most of it in the branch and again in the union, slower than once. */
+const MAX_BRANCH_ROWS = 10_000
+
+/**
+ * A union's branches, each cut to the rows its `ORDER BY … LIMIT` can return,
+ * where the dialect does not do that itself: the first `limit + offset` rows of
+ * the union are among the first `limit + offset` of each branch. Only for a
+ * union whose keys every branch orders alike, and only the branches that read
+ * one whole table. A filtered one is left as it is: given a LIMIT, the server
+ * may walk the sort key's index looking for the few rows that match, which is
+ * slower than reading the table, and nothing here knows which index it has.
+ */
+const limitedBranches = (state: CHUnionQuery<any>["_state"]): ReadonlyArray<CHQuery<any, any, any, any>> => {
+	const { queries, outerOrderBySpecs: specs, outerLimitValue: limit, outerOffsetValue: offset = 0 } = state
+	if (currentDialect().clauses.limitUnionBranches !== true || limit == null || specs.length === 0) return queries
+	const rows = limit + offset
+	if (rows > MAX_BRANCH_ROWS || ![limit, offset].every((n) => Number.isSafeInteger(n) && n >= 0)) return queries
+	const alike = specs.every((spec) => {
+		// A malformed spec is reported where the union's own ORDER BY is written.
+		if (!Array.isArray(spec) || (spec[1] !== "asc" && spec[1] !== "desc")) return false
+		const kinds = queries.map((q) => orderedAs(selectExprsOf(q)?.[spec[0]]))
+		return kinds[0] !== undefined && kinds.every((kind) => kind === kinds[0])
+	})
+	if (!alike) return queries
+	return queries.map((q) => {
+		const own = q._state
+		const wholeTable = own.whereFn === undefined && own.typedJoins.length === 0 && !own.fromQuery && !own.fromUnion && own.tableFragment === undefined && own.ctes.length === 0 && !own.noFrom
+		if (!wholeTable || own.limitValue != null || own.offsetValue != null || own.distinct !== undefined || own.groupByKeys.length > 0 || own.havingFn !== undefined) return q
+		const orderByFn = ($: any) => {
+			const selected = selectRecordOf(own, $) ?? {}
+			return specs.map(([alias, direction]) => [selected[alias], direction] as const)
+		}
+		return { ...q, _state: { ...own, orderBySpecs: [], orderByFn, limitValue: rows } }
+	})
+}
+
 function compileUnionInner<Output extends Record<string, any>, Params extends Record<string, any>>(
 	union: CHUnionQuery<Output>,
 	params: Params,
@@ -1659,7 +1710,7 @@ function compileUnionInner<Output extends Record<string, any>, Params extends Re
 	if (state.queries.some((q) => q._state.lock !== undefined)) {
 		return fail(new QueryBuilderDefect({ message: "unionAll: a branch cannot take a row lock; lock in a query over the union instead" }),failedQuery<Output, undefined>())
 	}
-	const subQueries = state.queries.map((q) =>
+	const subQueries = limitedBranches(state).map((q) =>
 		compileInner(q, params, { skipFormat: true, deferParams, nested: true, selectKeys, enclosingCtes }),
 	)
 	const mixedNumbers = mixedNumberColumns(state.queries, selectKeys)
