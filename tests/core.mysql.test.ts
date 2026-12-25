@@ -40,8 +40,8 @@ for (const [server, dialect] of [[mysqlServer, MySQL.mysqlDialect], [mariadbServ
 				const rows = Array.from({ length: 40 }, (_, i) => `(${base + i}, '${"aAbB"[i % 4]}${i % 3}', ${i % 5 === 0 ? "NULL" : (i * 7) % 11}, ${i % 6 === 0 ? "NULL" : `'2026-01-0${1 + (i % 4)} 00:00:00.${100 + (i % 3)}'`})`)
 				await scratch.query(`INSERT INTO ${name} VALUES ${rows.join(", ")}`, [])
 			}
-			const run = async (union: MySQL.CHUnionQuery<any, any>, target: typeof dialect) => {
-				const compiled = MySQL.compileUnionUnsafe(union, {}, { dialect: target })
+			const run = async (union: unknown, target: typeof dialect) => {
+				const compiled = MySQL.compileUnionUnsafe(union as MySQL.CHUnionQuery<any, {}>, {}, { dialect: target })
 				return scratch.query(compiled.sql, compiled.parameters)
 			}
 			const whole = { ...dialect, clauses: { ...dialect.clauses, limitUnionBranches: false } }
