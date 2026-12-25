@@ -601,7 +601,11 @@ export const fromSqlClient = <Functions extends string = string>(
 	// off the client, as D1 offers no transaction to run them in otherwise.
 	// Every client has a `batch` from Effect 4.2, but most run the statements
 	// one at a time, so elsewhere it is no substitute for a transaction.
-	const nativeBatch = dialect.functions === "sqlite" ? (sql as { readonly batch?: unknown }).batch : undefined
+	const clientBatch = (sql as { readonly batch?: unknown }).batch
+	const nativeBatch = dialect.functions === "sqlite" ? clientBatch : undefined
+	// @effect/sql-pg's sends them in one write and reads every result in one
+	// round trip, on the open transaction's connection when there is one.
+	const oneTrip = dialect.name === "postgres" && sql.driver === "pg" && typeof clientBatch === "function"
 	const batch: DatabaseApi["batch"] = (queries, params) => {
 		const list = queries as unknown as ReadonlyArray<Runnable>
 		const prepared = Effect.forEach(list, (runnable) =>
@@ -619,7 +623,7 @@ export const fromSqlClient = <Functions extends string = string>(
 					dialect,
 					compiled,
 					driver(
-						(nativeBatch as (statements: ReadonlyArray<unknown>) => Effect.Effect<ReadonlyArray<ReadonlyArray<Record<string, unknown>>>, unknown>).call(
+						(clientBatch as (statements: ReadonlyArray<unknown>) => Effect.Effect<ReadonlyArray<ReadonlyArray<Record<string, unknown>>>, unknown>).call(
 							sql,
 							statements,
 						),
@@ -636,8 +640,21 @@ export const fromSqlClient = <Functions extends string = string>(
 						: Effect.flatMap(rows(query), (wire) => query.decodeRows(wire)),
 				),
 			)
-		return Effect.flatMap(prepared, (compiled) =>
-			typeof nativeBatch === "function" && capabilities.support === "none" ? viaBatch(compiled) : inTransaction(compiled),
+		// Rows are decoded after the statements ran, so writes stay in a
+		// transaction: a row that does not decode rolls them back. Reads have
+		// nothing to roll back, and need no BEGIN and COMMIT of their own.
+		const inOneTrip = (compiled: ReadonlyArray<CompiledQuery<any, any>>) =>
+			Effect.flatMap(Effect.serviceOption(sql.transactionService), (open) =>
+				Option.isNone(open) && compiled.every((statement) => statement.kind === "select")
+					? viaBatch(compiled)
+					: transaction(viaBatch(compiled)),
+			)
+		return Effect.flatMap(prepared, (compiled): Effect.Effect<unknown, unknown, unknown> =>
+			typeof nativeBatch === "function" && capabilities.support === "none"
+				? viaBatch(compiled)
+				: oneTrip && compiled.length > 1
+					? inOneTrip(compiled)
+					: inTransaction(compiled),
 		).pipe(
 			Effect.withSpan("effect_orm.batch", { attributes: { "db.operation.batch.size": list.length } }),
 		) as Effect.Effect<any, any, any>
