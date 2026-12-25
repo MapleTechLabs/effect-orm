@@ -14,7 +14,7 @@ const Comments = MySQL.table("comments", { columns, primaryKey: ["id"] })
 const rows = (table: typeof Posts | typeof Comments) => MySQL.from(table as typeof Posts).select("id", "key", "note", "at", "seen")
 
 const flat = (sql: string) => sql.replaceAll("`", "").replace(/\s+/g, " ")
-const compile = (union: MySQL.CHUnionQuery<any, any>, dialect: typeof MySQL.mysqlDialect = MySQL.mysqlDialect) => flat(MySQL.compileUnionUnsafe(union, {}, { dialect }).sql)
+const compile = (union: unknown, dialect: typeof MySQL.mysqlDialect = MySQL.mysqlDialect) => flat(MySQL.compileUnionUnsafe(union as MySQL.CHUnionQuery<any, {}>, {}, { dialect }).sql)
 /** How many LIMITs the statement has: 1 is the union's own. */
 const limits = (sql: string) => sql.match(/LIMIT/g)?.length ?? 0
 
@@ -37,7 +37,7 @@ describe("a union's ORDER BY and LIMIT on MySQL", () => {
 	})
 
 	it("replace a branch's own order, and leave a branch that limits, groups or is distinct", () => {
-		const union = (branch: any) => compile(MySQL.unionAll(rows(Posts).orderBy(["id", "asc"]), branch).orderBy(["at", "desc"]).limit(5))
+		const union = (branch: ReturnType<typeof rows>) => compile(MySQL.unionAll(rows(Posts).orderBy(["id", "asc"]), branch).orderBy(["at", "desc"]).limit(5))
 		expect(union(rows(Comments))).not.toContain("ORDER BY id")
 		expect(limits(union(rows(Comments)))).toBe(3)
 		expect(union(rows(Comments).limit(3))).toMatch(/FROM comments LIMIT 3 \)/)
