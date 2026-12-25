@@ -35,6 +35,19 @@ describe("Postgres column changes", () => {
 		expect(await migrate([names(20)], [names(5)], "INSERT INTO names VALUES ('Alex')", "SELECT * FROM names")).toEqual([{ name: "Alex" }])
 	})
 
+	it("refuses to cut text down to a plain char, or to a varchar array's length", async () => {
+		const names = (type: string) => PG.table("names", { columns: { name: PG.custom(type, PG.text.schema) } })
+		const to = (from: string, type: string, value: string) =>
+			migrate([names(from)], [names(type)], `INSERT INTO names VALUES ('${value}')`, "SELECT name::text FROM names")
+		await expect(to("text", "char", "Alexandria")).rejects.toThrow(/value too long/)
+		expect(await to("text", "char", "A")).toEqual([{ name: "A" }])
+		for (const type of ["varchar(5)[]", "char(5)[]"]) {
+			await expect(to("text", type, "{Alexandria}")).rejects.toThrow(/value too long/)
+			expect(await to("text", type, "{Alexa,Maria}")).toEqual([{ name: "{Alexa,Maria}" }])
+			await expect(to("text[]", type, "{Alexandria}")).rejects.toThrow(/value too long/)
+		}
+	})
+
 	it("turns text into an enum or jsonb when the default is written the same", async () => {
 		const jobs = (typed: boolean) =>
 			PG.table("jobs", {
@@ -81,6 +94,14 @@ describe("Postgres column changes", () => {
 		const items = (narrow: boolean) =>
 			PG.table("items", { columns: { org: narrow ? PG.nullable(PG.text) : PG.text, id: PG.int4 }, primaryKey: narrow ? ["id"] : ["org", "id"] } as never) as unknown as S.SchemaObject
 		expect(await migrate([items(false)], [items(true)], "INSERT INTO items VALUES ('o', 1)", "INSERT INTO items VALUES (NULL, 2) RETURNING id")).toEqual([{ id: 2 }])
+	})
+
+	it("changes the type of a column that joins the primary key", async () => {
+		const docs = (keyed: boolean) =>
+			PG.table("docs", { columns: { id: PG.int4, key: keyed ? PG.jsonb() : PG.custom("json", PG.jsonb().schema) }, primaryKey: keyed ? ["id", "key"] : ["id"] } as never) as unknown as S.SchemaObject
+		expect(
+			await migrate([docs(false)], [docs(true)], `INSERT INTO docs VALUES (1, '"a"')`, "SELECT pg_get_constraintdef(oid) AS key FROM pg_constraint WHERE conrelid = 'docs'::regclass AND contype = 'p'"),
+		).toEqual([{ key: "PRIMARY KEY (id, key)" }])
 	})
 
 	it("gives an identity column a default, or makes it nullable", async () => {

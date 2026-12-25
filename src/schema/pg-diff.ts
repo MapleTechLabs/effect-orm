@@ -56,14 +56,19 @@ const opOrder: Record<PgMigrationOp["op"], number> = {
 	drop_table: 7,
 	create_table: 8,
 	add_column: 9,
-	// Before the columns change: a column that leaves the key can only then become nullable.
-	set_primary_key: 10,
-	alter_column: 11,
+	alter_column: 10,
+	set_primary_key: 11,
 	add_unique: 12,
 	create_index: 13,
 	add_foreign_key: 14,
 	drop_enum: 15,
 }
+
+/**
+ * Columns change between dropping the old primary key and adding the new one: a column that leaves
+ * the key can only then become nullable, and one that joins it may need its new type first.
+ */
+const orderOf = (op: PgMigrationOp): number => (op.op === "set_primary_key" && op.to === null ? 9.5 : opOrder[op.op])
 
 /** One column across tables; NUL cannot be in a name. */
 const columnKey = (table: string, column: string): string => `${table}\0${column}`
@@ -139,7 +144,7 @@ export const diffPgSchemas = (
 	return {
 		ops: ops
 			.map((op, i) => [op, i] as const)
-			.sort(([a, i], [b, j]) => opOrder[a.op] - opOrder[b.op] || i - j)
+			.sort(([a, i], [b, j]) => orderOf(a) - orderOf(b) || i - j)
 			.map(([op]) => op),
 		missingHints,
 		unsupported: [...unsupported, ...usesOfNewLabels(addedLabels, ops, [...byKind(next, "column").values()])],
@@ -277,9 +282,9 @@ const diffColumns = (
 }
 
 const diffPrimaryKey = (before: PgTableEntity, after: PgTableEntity, ops: Array<PgMigrationOp>): void => {
-	if (!same(before.primaryKey, after.primaryKey)) {
-		ops.push({ op: "set_primary_key", table: after.name, from: before.primaryKey, to: after.primaryKey })
-	}
+	if (same(before.primaryKey, after.primaryKey)) return
+	if (before.primaryKey !== null) ops.push({ op: "set_primary_key", table: after.name, from: before.primaryKey, to: null })
+	if (after.primaryKey !== null) ops.push({ op: "set_primary_key", table: after.name, from: null, to: after.primaryKey })
 }
 
 const diffNamed = <E extends PgIndexEntity | PgUniqueEntity | PgForeignKeyEntity>(

@@ -139,8 +139,19 @@ export const labelOfPg = (op: PgMigrationOp): PgOpLabel => {
 	}
 }
 
-/** `varchar(n)`, `char(n)` and arrays of them, under any of their names. */
-const LENGTH_LIMITED = /^(character varying|varchar|character|char|bpchar)\s*\(/i
+/** `varchar(n)`, `char(n)`, `char` (which is `char(1)`) and arrays of them, spelled as an entity's type is. */
+const LENGTH_LIMITED = /^(?:(character varying)\(\d+\)|character(?:\(\d+\))?(?=\[|$)|bpchar\(\d+\))/
+
+/**
+ * How a column's values become the new type. A cast to `varchar(n)` or `char(n)` cuts longer text
+ * off, so there Postgres converts by itself, which refuses instead. It does not turn text into an
+ * array by itself: that is cast to the array without its length, and the length is checked after.
+ */
+const usingOf = (name: string, from: string, to: string): string => {
+	if (!LENGTH_LIMITED.test(to)) return ` USING ${name}::${to}`
+	if (!to.endsWith("]") || from.endsWith("]")) return ""
+	return ` USING ${name}::${to.replace(LENGTH_LIMITED, (_, varying?: string) => varying ?? "bpchar")}`
+}
 
 /** The statements one op runs, in order. */
 export const renderPgOp = (op: PgMigrationOp): ReadonlyArray<string> => {
@@ -173,11 +184,7 @@ export const renderPgOp = (op: PgMigrationOp): ReadonlyArray<string> => {
 			}
 			// An identity column takes no default and cannot be nullable.
 			if (from.identity !== null && to.identity === null) out.push(alter(to.table, `ALTER COLUMN ${name} DROP IDENTITY IF EXISTS`))
-			if (typeChanged) {
-				// A cast to varchar(n) or char(n) cuts longer text off. Without USING, Postgres refuses the change instead.
-				const using = LENGTH_LIMITED.test(to.type) ? "" : ` USING ${name}::${to.type}`
-				out.push(alter(to.table, `ALTER COLUMN ${name} SET DATA TYPE ${to.type}${using}`))
-			}
+			if (typeChanged) out.push(alter(to.table, `ALTER COLUMN ${name} SET DATA TYPE ${to.type}${usingOf(name, from.type, to.type)}`))
 			if (to.default !== null && (from.default !== to.default || typeChanged)) {
 				out.push(alter(to.table, `ALTER COLUMN ${name} SET DEFAULT ${to.default}`))
 			}
