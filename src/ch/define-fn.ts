@@ -16,6 +16,9 @@ import type { CHType } from "./types"
 export const schemaOf = <T>(expr: unknown): Schema.Codec<T, unknown> | undefined =>
 	(expr as { readonly schema?: Schema.Codec<T, unknown> } | null | undefined)?.schema
 
+/** The two schemas of each union {@link eitherOf} made, for the rules below that take a schema apart. */
+const halvesOfEither = new WeakMap<SchemaAST.AST, readonly [Schema.Codec<any, unknown>, Schema.Codec<any, unknown>]>()
+
 /**
  * The element schema of an array schema, for functions that unnest.
  *
@@ -27,7 +30,13 @@ export const elementSchema = <T>(
 	schema: Schema.Codec<ReadonlyArray<T>, unknown> | undefined,
 ): Schema.Codec<T, unknown> | undefined => {
 	const ast = schema?.ast
-	if (ast?._tag !== "Arrays") return undefined
+	if (ast === undefined) return undefined
+	const halves = halvesOfEither.get(ast)
+	if (halves !== undefined) {
+		const [element, other] = [elementSchema<T>(halves[0]), elementSchema<T>(halves[1])]
+		return element === undefined || other === undefined ? element : eitherOf(element, other)
+	}
+	if (ast._tag !== "Arrays") return undefined
 	const rest = ast.rest[0]
 	return rest === undefined ? undefined : (Schema.make(rest) as Schema.Codec<T, unknown>)
 }
@@ -74,6 +83,11 @@ export const withoutNull = <T>(
 ): Schema.Codec<T, unknown> | undefined => {
 	const ast = schema?.ast
 	if (ast?._tag !== "Union") return undefined
+	const halves = halvesOfEither.get(ast)
+	if (halves !== undefined) {
+		const present = refusingNull<T>(schema!)
+		return present.ast === ast ? undefined : present
+	}
 	const rest = ast.types.filter((type) => type._tag !== "Null")
 	if (rest.length === ast.types.length || rest.length === 0) return undefined
 	const members = rest.map((type) => Schema.make(type))
@@ -203,6 +217,45 @@ export const firstTypedNonNull =
 			? Schema.Unknown.check(Schema.makeFilter((value) => value !== null)).pipe(Schema.decodeTo(merged))
 			: merged
 	}
+
+/**
+ * How `coalesce(first, fallback)` decodes on Postgres and MySQL: with the
+ * fallback's codec, then with `first`'s for a value the fallback's refuses.
+ * The row does not say which argument it holds, so a value both accept reads as
+ * the fallback. NULL is accepted only where the fallback accepts it.
+ */
+export const fallbackThenFirst = <A>(
+	first: Schema.Codec<A | null, unknown> | undefined,
+	fallback: Schema.Codec<A, unknown> | undefined,
+): Schema.Codec<A, unknown> | undefined => {
+	if (first === undefined || fallback === undefined) return fallback
+	const present = refusingNull<A>(first)
+	return present.ast === fallback.ast ? fallback : eitherOf(fallback, present)
+}
+
+/** `schema` without NULL. A codec that transforms or checks its value is kept whole, behind a filter. */
+const refusingNull = <A>(schema: Schema.Codec<A | null, unknown>): Schema.Codec<A, unknown> => {
+	const halves = halvesOfEither.get(schema.ast)
+	if (halves !== undefined) {
+		const [first, second] = [refusingNull<A>(halves[0]), refusingNull<A>(halves[1])]
+		const same = first.ast === halves[0].ast && second.ast === halves[1].ast
+		return same ? (schema as Schema.Codec<A, unknown>) : eitherOf(first, second)
+	}
+	// A codec that transforms NULL itself has no member to take out, and one with a check of its own would lose it.
+	const plain = schema.ast.encoding === undefined && schema.ast.checks === undefined
+	const present = ((plain ? withoutNull(schema) : undefined) ?? schema) as Schema.Codec<A, unknown>
+	// A codec that decodes asynchronously cannot be asked here, so NULL is kept from it as well.
+	const takesNull = Result.getOrElse(Result.try(() => acceptsSqlNull(present)), () => true)
+	return takesNull ? Schema.Unknown.check(Schema.makeFilter((value) => value !== null)).pipe(Schema.decodeTo(present)) : present
+}
+
+/** A union that reads as `first`, then as `second`. */
+const eitherOf = <A>(first: Schema.Codec<A, unknown>, second: Schema.Codec<A, unknown>): Schema.Codec<A, unknown> => {
+	if (first.ast === second.ast) return first
+	const either = Schema.Union([first, second])
+	halvesOfEither.set(either.ast, [first, second])
+	return either
+}
 
 /** The result is one element of argument `index`'s array — `arrayJoin`,
  *  `arrayElement`. */
