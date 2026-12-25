@@ -406,8 +406,8 @@ const runBatched = <A>(
 	queryFor: (batch: ReadonlyArray<unknown>) => CHQuery<any, any, any, any>,
 ): Effect.Effect<ReadonlyArray<A>, FindError> =>
 	Effect.gen(function* () {
-		let batches: ReadonlyArray<ReadonlyArray<unknown>> = chunks(keys, MAX_KEYS)
 		const limit = db.dialect.params._tag === "bind" ? db.dialect.params.maxParameters : undefined
+		let batches: ReadonlyArray<ReadonlyArray<unknown>> = limit === undefined ? chunks(keys, MAX_KEYS) : [keys]
 		if (limit !== undefined && keys.length > 1) {
 			const one = yield* compileCH(queryFor(keys.slice(0, 1)) as any, undefined, { dialect: db.dialect })
 			const size = Math.max(1, limit - (one.parameters.length - 1))
