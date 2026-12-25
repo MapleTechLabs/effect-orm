@@ -57,12 +57,7 @@ export interface Relation<
 	readonly target: Target
 	readonly from: From
 	readonly to: To
-	/**
-	 * `false`: only rows in this row's own tenant match. `true`: rows in any
-	 * tenant do. Left out, a `findMany` level whose parent rows carry several
-	 * tenants matches on the key alone and logs a warning once it relates rows of
-	 * two tenants; the next major version reads it as `false`.
-	 */
+	/** Rows of `target` in any tenant match, not only those in this row's own. */
 	readonly crossTenant?: boolean
 }
 
@@ -131,7 +126,7 @@ export const defineRelations = <const Tables extends RelationTables, const R ext
 			target,
 			from: on.from,
 			to: on.to,
-			...(on.crossTenant === undefined ? {} : { crossTenant: on.crossTenant }),
+			...(on.crossTenant === true ? { crossTenant: true } : {}),
 		})
 	const relations = build({ one: relation("one"), many: relation("many") } as unknown as RelationBuilder<Tables>)
 	return Object.fromEntries(
@@ -415,9 +410,6 @@ const FLOAT_TYPE = /^(?:(?:LowCardinality|Nullable)\(|SimpleAggregateFunction\(\
 /** A float column holds just what JavaScript does, so 1e20 in it is not rounded. */
 const isFloat = (table: AnyTable, column: string): boolean => FLOAT_TYPE.test((table.columns as ColumnDefs)[column]?.sql ?? "")
 
-/** The relations already warned about, so a busy query logs once. */
-const warned = new WeakSet<Relation>()
-
 /** A tenant as it is compared here: a whole number is one value, whether its column reads it as a number or a bigint. */
 const tenantKey = (tenant: unknown): unknown => {
 	const number = typeof tenant === "bigint" ? Number(tenant) : undefined
@@ -450,14 +442,8 @@ const readRelated = <A extends Row>(
 	queryFor: (match: Match) => CHQuery<any, any, any, any>,
 ): Effect.Effect<Matched<A>, FindError> =>
 	Effect.gen(function* () {
-		const compared = sharesTenant(parent, target, relation)
-		const tenantsOfParents = new Set(compared ? rows.map((row) => tenantKey(row[parent.tenantColumn!] ?? null)) : [])
-		// A parent of no tenant has always been matched on its key.
-		const onKeyAlone = relation.crossTenant === undefined && (tenantsOfParents.size > 1 || tenantsOfParents.has(null))
-		const shares = compared && !onKeyAlone
-		// As before `crossTenant`: parents of one tenant and of none are read for that one tenant.
-		const oneTenant = onKeyAlone ? distinct(rows.map((row) => row[parent.tenantColumn!])) : []
-		for (const column of compared ? [relation.from, parent.tenantColumn!] : [relation.from]) {
+		const shares = sharesTenant(parent, target, relation)
+		for (const column of shares ? [relation.from, parent.tenantColumn!] : [relation.from]) {
 			if (!isFloat(parent, column) && rows.some((row) => isRounded(row[column]))) {
 				return yield* new QueryBuilderError({
 					code: "InvalidArguments",
@@ -480,7 +466,7 @@ const readRelated = <A extends Row>(
 		}
 		const read = (tenants: ReadonlyArray<unknown>) =>
 			runBatched<A>(db, distinct(tenants.flatMap((tenant) => byTenant.get(tenant)!.map((row) => row[relation.from]))), (keys) =>
-				queryFor({ keys, tenants: shares ? tenants.map((tenant) => byTenant.get(tenant)![0]![parent.tenantColumn!]) : oneTenant.length === 1 ? oneTenant : undefined }),
+				queryFor({ keys, tenants: shares ? tenants.map((tenant) => byTenant.get(tenant)![0]![parent.tenantColumn!]) : undefined }),
 			)
 		const readAlone = Effect.fnUntraced(function* (tenant: unknown) {
 			for (const row of yield* read([tenant])) add(row, tenant)
@@ -525,27 +511,6 @@ const readRelated = <A extends Row>(
 			}
 		}
 		for (const tenant of alone) yield* readAlone(tenant)
-		if (onKeyAlone && !warned.has(relation)) {
-			const tenantsOf = new Map<unknown, Set<unknown>>()
-			for (const row of rows) {
-				const tenants = tenantsOf.get(row[relation.from])
-				const tenant = tenantKey(row[parent.tenantColumn!] ?? null)
-				if (tenants === undefined) tenantsOf.set(row[relation.from], new Set([tenant]))
-				else tenants.add(tenant)
-			}
-			const mixes = found.some((row) => {
-				const tenants = tenantsOf.get(row[columns.key])
-				if (tenants === undefined) return false
-				// A count carries no tenant: it mixes when two tenants share its key.
-				return tenants.size > 1 || (columns.tenant in row && !tenants.has(tenantKey(row[columns.tenant])))
-			})
-			if (mixes) {
-				warned.add(relation)
-				yield* Effect.logWarning(
-					`findMany: a relation from ${parent.name}.${relation.from} to ${target.name}.${relation.to} related rows of two tenants. Set crossTenant: false on the relation to keep each row to its own tenant, or crossTenant: true if this is meant`,
-				)
-			}
-		}
 		const group = <B>(values: ReadonlyArray<B>) => {
 			const groups = new Map<unknown, Map<unknown, Array<B>>>()
 			found.forEach((row, index) => {

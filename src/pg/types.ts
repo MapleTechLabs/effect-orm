@@ -14,8 +14,7 @@ import { brand, chDateTimeToIso, custom, orNull, type CHType, type InferEncoded,
 export type PgType<Tag extends string, A, I = A> = CHType<Tag, A, I>
 
 /** A number as any Postgres driver sends one: a number, a numeric string, or a
- *  `bigint`. Decodes to `number`, so an int8 beyond 2^53 loses precision; declare
- *  a bigint column, as docs/postgres.md shows, where that matters. */
+ *  `bigint`. Decodes to `number`, so digits past a double's precision are lost. */
 export const PgNumber: Schema.Codec<number, number | string | bigint> = Schema.Union([
 	Schema.Finite,
 	Schema.FiniteFromString,
@@ -26,6 +25,21 @@ export const PgNumber: Schema.Codec<number, number | string | bigint> = Schema.U
 		}),
 	),
 ])
+
+/** An int8 within JavaScript's safe integers. Past 2^53 two ids can become one number, so a wider value is refused. */
+const SafeInt8: Schema.Codec<number, number | string | bigint> = PgNumber.pipe(
+	Schema.decodeTo(
+		Schema.Finite.check(
+			Schema.makeFilter(
+				(value: number) =>
+					!Number.isInteger(value) || Number.isSafeInteger(value)
+						? undefined
+						: `${value} is not a safe integer; an int8 past 2^53 loses digits as a JS number. Declare the column as a bigint, see docs/postgres.md`,
+				{ title: "safeInteger", expected: "a whole number within 2^53 (declare the column as a bigint for more)" },
+			),
+		),
+	),
+)
 
 /**
  * Postgres's text form of a timestamptz (`2026-01-01 00:00:00.25+00`) as
@@ -137,7 +151,7 @@ export const uuid: PgType<"uuid", string> = custom("uuid", Schema.String)
 export const bool: PgType<"boolean", boolean> = custom("boolean", Schema.Boolean)
 export const int2: PgType<"int2", number, number | string | bigint> = custom("int2", PgNumber)
 export const int4: PgType<"int4", number, number | string | bigint> = custom("int4", PgNumber)
-export const int8: PgType<"int8", number, number | string | bigint> = custom("int8", PgNumber)
+export const int8: PgType<"int8", number, number | string | bigint> = custom("int8", SafeInt8)
 export const float4: PgType<"float4", number, number | string | bigint> = custom("float4", PgNumber)
 export const float8: PgType<"float8", number, number | string | bigint> = custom("float8", PgNumber)
 /** Decodes to `number`; precision beyond a double is lost. */

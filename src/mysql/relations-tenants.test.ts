@@ -2,7 +2,7 @@
 // database that runs here. It is in this folder because CI has MySQL for it.
 import * as MysqlClient from "@effect/sql-mysql2/MysqlClient"
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient"
-import { Cause, Effect, Layer, Logger, Redacted } from "effect"
+import { Cause, Effect, Layer, Redacted } from "effect"
 import { describe, expect, it } from "vitest"
 import * as Db from "../database"
 import * as MySQL from "../mysql"
@@ -151,27 +151,6 @@ for (const [name, dialect, client, on] of targets) {
 					expect([post.org, post.user?.org]).toEqual([user.org, user.org])
 					expect(post.user?.posts.map((inner) => inner.id).sort()).toEqual(user.posts.map((inner) => inner.id).sort())
 				}
-		})
-
-		it("a relation that does not say matches on the key alone, and warns once", async () => {
-			const schema = Db.defineRelations({ users: Users, posts: Posts }, (r) => ({ users: { posts: r.many("posts", { from: "id", to: "author" }) }, posts: {} }))
-			const logs: Array<unknown> = []
-			const logger = Logger.layer([Logger.make(({ message }) => void logs.push(message))])
-			const read = Effect.gen(function* () {
-				const all = Db.findMany(schema.users, { crossTenant: true, with: { posts: true }, _count: { posts: true } })
-				yield* all
-				return yield* all
-			}).pipe(Effect.provide(logger))
-			const rows = await run(true, read)
-			expect(rows.map((row) => [row.id, row.posts.length, row._count.posts]).sort()).toEqual([[1, 3, 3], [1, 3, 3], [1, 3, 3], [2, 1, 1]])
-			expect(logs).toHaveLength(1)
-			expect(String(logs[0])).toMatch(/related rows of two tenants/)
-		})
-
-		it("a relation that does not say still matches parents of no tenant on the key", async () => {
-			const schema = Db.defineRelations({ users: Users, posts: Posts }, (r) => ({ users: { posts: r.many("posts", { from: "id", to: "author" }) }, posts: {} }))
-			const rows = await run(false, Db.findMany(schema.users, { where: ($) => [$.org.isNull()], with: { posts: true }, _count: { posts: true } }))
-			expect(rows.map((row) => [row.id, row.posts.map((post) => post.id).sort(), row._count.posts])).toEqual([[1, [10, 20, 21], 3]])
 		})
 
 		it("agrees with the relation filters, and matches any tenant for a crossTenant relation", async () => {

@@ -1,4 +1,4 @@
-// Relations over keys and tenants that a JavaScript number may not hold exactly.
+// An int8 past 2^53 has no exact number, so it is refused instead of rounded.
 import { Cause, Effect, Exit, Layer, Option, Schema, SchemaGetter } from "effect"
 import { expect, it } from "vitest"
 import { pgliteLayer } from "../__fixtures__/pglite"
@@ -13,10 +13,10 @@ const NumberToBigInt = Schema.Int.pipe(
 )
 // As docs/postgres.md shows it.
 const exact = PG.custom("int8", Schema.Union([Schema.BigIntFromString, Schema.BigInt, NumberToBigInt]))
-const tablesOf = <T extends typeof PG.int8 | typeof exact | typeof PG.numeric>(type: T, crossTenant?: boolean) => {
+const tablesOf = <T extends typeof PG.int8 | typeof exact | typeof PG.numeric>(type: T) => {
 	const Users = PG.table("u", { external: true, columns: { org: type, id: PG.int4, name: PG.text }, tenantColumn: "org" })
 	const Posts = PG.table("p", { external: true, columns: { org: type, id: PG.int4, author: PG.int4 }, tenantColumn: "org" })
-	return Db.defineRelations({ users: Users, posts: Posts }, (r) => ({ users: { posts: r.many("posts", { from: "id", to: "author", crossTenant }) }, posts: {} }))
+	return Db.defineRelations({ users: Users, posts: Posts }, (r) => ({ users: { posts: r.many("posts", { from: "id", to: "author" }) }, posts: {} }))
 }
 const run = <A, E>(body: Effect.Effect<A, E, Db.Database>) =>
 	Effect.gen(function* () {
@@ -31,15 +31,33 @@ const run = <A, E>(body: Effect.Effect<A, E, Db.Database>) =>
 	}).pipe(Effect.provide(Db.layerSqlClient({ dialect: PG.postgresDialect }).pipe(Layer.provideMerge(pgliteLayer()))), (effect) => Effect.runPromise(effect as Effect.Effect<Exit.Exit<A, E>>))
 const failure = (exit: Exit.Exit<unknown, unknown>) => (Exit.isFailure(exit) ? String((Cause.squash(exit.cause) as Error).message) : "succeeded")
 
+it("refuses to read or compare an int8 past 2^53, and reads the largest safe one", async () => {
+	const schema = tablesOf(PG.int8)
+	const users = (name: string) => Db.findMany(schema.users, { where: ($) => [$.name.eq(name)], with: { posts: true } })
+	expect(failure(await run(users("odd")))).toMatch(/safe integer|within 2\^53/)
+	expect(failure(await run(Db.findMany(schema.users, { where: ($) => [$.org.eq(2 ** 53)] })))).toMatch(/safe integer|within 2\^53/)
+	const safe = await run(users("safe"))
+	expect(Exit.isSuccess(safe) && safe.value.map((row) => [row.org, row.posts.map((post) => post.id)])).toEqual([[9007199254740991, [30]]])
+})
+
 it("refuses a relation from a rounded numeric tenant", async () => {
 	expect(failure(await run(Db.findMany(tablesOf(PG.numeric).users, { crossTenant: true, with: { posts: true } })))).toMatch(/past 2\^53/)
+})
+
+it("keeps two such tenants apart when the column is a bigint", async () => {
+	const found = await run(Db.findMany(tablesOf(exact).users, { crossTenant: true, orderBy: ($) => [[$.name, "asc"]], with: { posts: true } }))
+	expect(Exit.isSuccess(found) && found.value.map((row) => row.posts.map((post) => post.id))).toEqual([[10], [20], [30]])
+	const safe = await run(Db.findMany(tablesOf(exact).users, { where: ($) => [$.org.eq(9007199254740991n)], with: { posts: true } }))
+	expect(Exit.isSuccess(safe) && safe.value.map((row) => [row.org, row.posts.map((post) => post.id)])).toEqual([[9007199254740991n, [30]]])
+	const odd = await run(Db.findMany(tablesOf(exact).users, { where: ($) => [$.org.eq(9007199254740993n)], with: { posts: true } }))
+	expect(Exit.isSuccess(odd) && odd.value.map((row) => [row.org, row.posts.map((post) => post.id)])).toEqual([[9007199254740993n, [20]]])
 })
 
 it("relates several small bigint tenants, each to its own rows", async () => {
 	const body = Effect.gen(function* () {
 		yield* Db.execute({ sql: "INSERT INTO u VALUES (7, 5, 'a'), (8, 5, 'b')" })
 		yield* Db.execute({ sql: "INSERT INTO p VALUES (7, 70, 5), (8, 80, 5)" })
-		return yield* Db.findMany(tablesOf(exact, false).users, { crossTenant: true, where: ($) => [$.id.eq(5)], orderBy: ($) => [[$.name, "asc"]], with: { posts: true }, _count: { posts: true } })
+		return yield* Db.findMany(tablesOf(exact).users, { crossTenant: true, where: ($) => [$.id.eq(5)], orderBy: ($) => [[$.name, "asc"]], with: { posts: true }, _count: { posts: true } })
 	})
 	const found = await run(body)
 	expect(Exit.isSuccess(found) && found.value.map((row) => [row.org, row.posts.map((post) => post.id), row._count.posts])).toEqual([[7n, [70], 1], [8n, [80], 1]])
