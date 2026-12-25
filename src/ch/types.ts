@@ -394,6 +394,13 @@ export const map = <K extends CHType<string, string, any>, V extends CHType<stri
 export const array = <E extends CHType<string, any, any>>(e: E): CHArray<E> =>
 	chType("Array", `Array(${e.sql})`, Schema.Array(e.schema), undefined, e) as CHArray<E>
 
+/**
+ * A column's codec, or NULL. `null` comes first: a schema that takes `null`
+ * itself (`jsonb()` over any value) would otherwise encode it as the JSON text
+ * `null`, which is not NULL to `IS NULL`.
+ */
+export const orNull = <A, I>(schema: Schema.Codec<A, I>): Schema.Codec<A | null, I | null> => Schema.Union([Schema.Null, schema])
+
 const LOW_CARDINALITY = /^LowCardinality\((.+)\)$/s
 
 export const nullable = <T extends CHType<string, any, any>>(t: T): CHNullable<T> =>
@@ -401,8 +408,8 @@ export const nullable = <T extends CHType<string, any, any>>(t: T): CHNullable<T
 		"Nullable",
 		// ClickHouse rejects `Nullable(LowCardinality(T))`; the wrapper goes outside.
 		LOW_CARDINALITY.test(t.sql) ? t.sql.replace(LOW_CARDINALITY, "LowCardinality(Nullable($1))") : `Nullable(${t.sql})`,
-		Schema.NullOr(t.schema),
-		Schema.NullOr(t.literalSchema),
+		orNull(t.schema),
+		orNull(t.literalSchema),
 		t,
 	) as CHNullable<T>
 
