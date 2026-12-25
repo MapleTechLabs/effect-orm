@@ -496,9 +496,16 @@ savepoint inside an open one. A dialect with neither (ClickHouse) fails with
 `TransactionUnsupported`. `params` fills the markers of every statement, and the type checks
 each statement as `run` does: a missing param or a function of another dialect names the
 statement (`batchStatementRefused`); an array that is not a tuple is checked by its element type.
-Each write runs its client defaults first. A D1 batch is one client span (`db.operation.name`
-`BATCH`), and `observeExit` hears of each statement: its own rows, the request's duration, and on
-a failure the request's `error.type` for every statement, as the batch rolled back whole.
+Each write runs its client defaults first.
+
+On Postgres with `@effect/sql-pg` 4.2 or later the statements are sent together: `BEGIN`, one
+round trip for all of them, `COMMIT`. With an earlier version or another client, each statement is
+a round trip of its own.
+
+Statements sent together, on D1 or Postgres, are one client span (`db.operation.name` `BATCH`),
+and a `DatabaseError` carries the SQL of all of them. `observeExit` hears of each statement: its
+own rows, the request's duration, and on a failure the request's `error.type` for every
+statement, as the batch rolled back whole.
 
 ```ts
 const [identity, logins] = yield* db.batch(
@@ -515,7 +522,8 @@ A statement cannot read the rows of an earlier one in the same batch from JavaSc
 sent together. Make a write depend on data with a condition inside the statement
 (`insertInto(t).select(selectNoFrom(…).where(…))`).
 
-_(Backed by `src/sqlite/query-features.test.ts > batch` and `src/sqlite/d1.test.ts`.)_
+_(Backed by `src/sqlite/query-features.test.ts > batch`, `src/sqlite/d1.test.ts` and
+`src/database/batch-one-trip.test.ts`.)_
 
 ## Batching lookups
 
