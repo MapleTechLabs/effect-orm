@@ -113,7 +113,8 @@ const startIdentityAfterRows = (column: PgColumnEntity): string => {
 	const table = pgIdent(column.table)
 	const name = pgIdent(column.name)
 	const sequence = `SELECT d.objid::regclass FROM pg_depend d JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.deptype = 'i' AND d.refobjid = ${pgString(table)}::regclass AND a.attname = ${pgString(column.name)}`
-	return `SELECT setval((${sequence}), GREATEST(COALESCE(MAX(${name}), 0), 0) + 1, false) FROM ${table}`
+	// The highest value counts as used, so nothing goes past the type's maximum. Without a positive one it starts at 1.
+	return `SELECT setval((${sequence}), GREATEST(MAX(${name}), 1), COALESCE(MAX(${name}) > 0, false)) FROM ${table}`
 }
 
 /**

@@ -44,3 +44,18 @@ it("a serial column made an identity continues after its highest value, past 2^5
 		}
 	}
 })
+
+it("a column that holds its type's highest value still becomes an identity", async () => {
+	const table = (identity: boolean) =>
+		Effect.runSync(S.pgEntitiesOf([PG.table("Orders", { columns: { Id: identity ? PG.column(PG.int4, { identity: "by default" }) : PG.int4, note: PG.text }, primaryKey: ["Id"] })]))
+	const db = await openPglite()
+	try {
+		for (const sql of S.renderPgSchema(table(false))) await db.exec(sql)
+		await db.exec(`INSERT INTO "Orders" VALUES (2147483647, 'a')`)
+		for (const sql of S.diffPgSchemas(table(false), table(true)).ops.flatMap(S.renderPgOp)) await db.exec(sql)
+		expect((await db.query(`INSERT INTO "Orders" VALUES (5, 'given') RETURNING "Id"`)).rows).toEqual([{ Id: 5 }])
+		await expect(db.query(`INSERT INTO "Orders" (note) VALUES ('new')`)).rejects.toThrow(/reached maximum value/)
+	} finally {
+		await db.close()
+	}
+})

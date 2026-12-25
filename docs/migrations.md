@@ -564,7 +564,8 @@ turning a `uniqueIndex` into a `unique` of the same name drops the index before 
 constraint. Generated files carry `"dialect": "postgres"`. With `emit: "sql"` in the config,
 `generate` writes the rendered statements to `migration.sql` instead, each under a comment
 naming its label, so a tool that applies drizzle-kit folders applies the migration too.
-A column that becomes an identity continues after its highest value.
+A column that becomes an identity continues after its highest value. Without an index on the column,
+finding that value scans the table under the lock the change holds.
 
 Enum labels change as far as Postgres can change them in place:
 
