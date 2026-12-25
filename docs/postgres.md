@@ -111,9 +111,9 @@ escape, so a select key, alias or CTE name that spells `__PARAM_` fails the comp
 | `custom(sql, schema, literalSchema?)` | anything | the schema's type | whatever the schema reads |
 | `brand(type, schema)` | the base type | the schema's type | what the base type reads |
 
-`int8` and `numeric` decode to `number`, so values beyond 2^53 or a double's precision lose
-digits. Two ids past 2^53 can become one number, so do not read an id or a tenant that large through
-`PG.int8`. Where exact digits matter, declare a
+`int8` and `numeric` decode to `number`. An `int8` past 2^53 is refused, as a decode error or in a
+comparison or write, because two such values can round to one number. A `numeric` past a double's
+precision loses digits, so do not use one for an id or a tenant that large. Where exact digits matter, declare a
 `bigint` column that reads every form a driver sends: text (node-postgres), a `bigint`, and on PGlite
 a number while it is a safe integer.
 

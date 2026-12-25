@@ -115,11 +115,9 @@ When the parent rows all carry one tenant, and both tables declare a `tenantColu
 query also gets `<tenant column> = <that tenant>`. That pins the level the same way a hand-written
 filter does.
 
-When the parent rows carry several tenants, two of them may use the same id. Set
-`crossTenant: false` on a relation, and each row gets the related rows of its own tenant only; a
-parent whose tenant is NULL gets none. Without it such a level matches on the key alone, and logs a
-warning once it relates rows of two tenants. The next major version makes `false` the default.
-Where rows of any tenant should match, say so on the relation:
+A related row always has its parent's tenant when both tables declare a `tenantColumn`, also when
+the parent rows carry several tenants and two of them use the same id. A parent whose tenant is
+NULL has no related rows. Where rows of any tenant should match, say so on the relation:
 
 ```ts
 authors: r.one("users", { from: "authorId", to: "id", crossTenant: true })
