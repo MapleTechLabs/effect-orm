@@ -199,6 +199,12 @@ layer(Live, { excludeTestServices: true })("Request batching on PGlite", (it) =>
 			const alone = yield* counted(Effect.provideService(lookups, Db.Database, unknown))
 			expect([alone.value, alone.sent.length]).toEqual([both, 2])
 
+			// A copy with a `run` of its own may use another client, and a mock knows none.
+			const rerouted = yield* counted(Effect.provideService(lookups, Db.Database, { ...db, run: ((...args: Parameters<typeof run>) => run(...args)) as typeof run }))
+			expect([rerouted.value, rerouted.sent.length]).toEqual([both, 2])
+			const mock = Layer.mock(Db.Database)({ dialect, run: (() => Effect.succeed([both[0]])) as never })
+			expect(yield* Effect.provide(userById(1), mock)).toEqual(both[0])
+
 			// A lookup cancelled before it is sent is not sent, on either.
 			for (const service of [db, unknown]) {
 				const cancelled = Effect.gen(function* () {

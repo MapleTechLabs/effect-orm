@@ -575,7 +575,11 @@ export const authors = (org: string, ids: ReadonlyArray<number>) =>
   the same `Database`, in the same transaction (or both outside one), with equal params. That
   holds for `db.transaction` and for the client's own `sql.withTransaction`. A
   lookup inside a transaction never runs on another connection, and one outside never runs
-  inside it. A key asked for twice is sent once.
+  inside it. A key asked for twice is sent once. On a `Database` you wrote yourself, or a copy
+  with its own `run`, lookups are sent one by one: the library cannot tell their transactions apart.
+- **One caller's context.** Outside a transaction, a batch runs in the context of one of its lookups.
+  A tenant that your client reads from the fiber when it takes a connection (`onAcquire` of
+  `@effect/sql-pg`) is then that one lookup's tenant. Pass it as a param, or open a transaction for each tenant.
 - **Tenant scope.** Put the tenant filter in the query, with a value or a param. Lookups with
   different params never share a batch, so one statement never reads two tenants, and
   [`requireTenantScope`](./tenant-scoping.md#enforcing-it) checks each batch statement as it
