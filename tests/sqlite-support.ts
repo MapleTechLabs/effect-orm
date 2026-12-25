@@ -24,11 +24,15 @@ export type RawQuery = (sql: string, parameters: ReadonlyArray<unknown>) => Prom
 
 /** An in-memory SQLite (Node's built-in driver, the one `@effect/sql-sqlite-node` uses). */
 export const sqliteDatabase = (): { readonly query: RawQuery; readonly close: () => Promise<void> } => {
-	const db = new DatabaseSync(":memory:")
+	// Opened on first use and again after `close`: test files that share a worker share this module.
+	let db: DatabaseSync | undefined
 	return {
 		// node:sqlite rows have a null prototype; spread them so `toEqual` compares plain objects.
-		query: async (sql, parameters) => db.prepare(sql).all(...(parameters as Array<any>)).map((row) => ({ ...row })),
-		close: async () => db.close(),
+		query: async (sql, parameters) => (db ??= new DatabaseSync(":memory:")).prepare(sql).all(...(parameters as Array<any>)).map((row) => ({ ...row })),
+		close: async () => {
+			db?.close()
+			db = undefined
+		},
 	}
 }
 
