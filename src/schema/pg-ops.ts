@@ -105,6 +105,19 @@ export const renderPgAddForeignKey = (fk: PgForeignKeyEntity): string => {
 const alter = (table: string, action: string): string => `ALTER TABLE ${pgIdent(table)} ${action}`
 
 /**
+ * Moves a new identity's sequence, which starts at 1, past the values the table's rows already use.
+ * A column that was `serial` still owns its old sequence too, and `pg_get_serial_sequence` answers
+ * with that one; the identity's own is the internal dependency (`deptype = 'i'`).
+ */
+const startIdentityAfterRows = (column: PgColumnEntity): string => {
+	const table = pgIdent(column.table)
+	const name = pgIdent(column.name)
+	const sequence = `SELECT d.objid::regclass FROM pg_depend d JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.deptype = 'i' AND d.refobjid = ${pgString(table)}::regclass AND a.attname = ${pgString(column.name)}`
+	// The highest value counts as used, so nothing goes past the type's maximum. Without a positive one it starts at 1.
+	return `SELECT setval((${sequence}), GREATEST(MAX(${name}), 1), COALESCE(MAX(${name}) > 0, false)) FROM ${table}`
+}
+
+/**
  * Every CREATE statement for a schema: enums, tables, unique constraints,
  * indexes, then foreign keys, so every type a column uses exists before its
  * table, and every table and unique key a foreign key references exists
@@ -181,6 +194,7 @@ export const renderPgOp = (op: PgMigrationOp): ReadonlyArray<string> => {
 							: alter(to.table, `ALTER COLUMN ${name} SET GENERATED ${to.identity.toUpperCase()}`),
 				)
 			}
+			if (from.identity === null && to.identity !== null) out.push(startIdentityAfterRows(to))
 			return out
 		}
 		case "set_primary_key":
