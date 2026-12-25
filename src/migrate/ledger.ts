@@ -28,6 +28,11 @@ export const LEDGER_TABLES = {
 
 const q = quoteClickHouseString
 
+// Written at once. Where `async_insert` is on (the default on recent servers)
+// ClickHouse holds a small insert back to group it with others, some 50 ms for
+// each row here, and may report it done before it is stored.
+const DIRECT = "SETTINGS async_insert = 0"
+
 const ledgerEngine = (options: RenderOptions, version: string): string =>
 	options.replicated === undefined
 		? `ReplacingMergeTree(${version})`
@@ -97,14 +102,14 @@ export const recordStep = (name: string, step: string, sqlHash: string, state: S
 	Effect.gen(function* () {
 		const driver = yield* MigrationDriver
 		yield* driver.execute(
-			`INSERT INTO ${LEDGER_TABLES.steps} (name, step, sql_hash, state, seq) VALUES (${q(name)}, ${q(step)}, ${q(sqlHash)}, ${q(state)}, ${nextSeq()})`,
+			`INSERT INTO ${LEDGER_TABLES.steps} (name, step, sql_hash, state, seq) ${DIRECT} VALUES (${q(name)}, ${q(step)}, ${q(sqlHash)}, ${q(state)}, ${nextSeq()})`,
 		)
 	})
 
 export const recordMigration = (name: string, hash: string) =>
 	Effect.gen(function* () {
 		const driver = yield* MigrationDriver
-		yield* driver.execute(`INSERT INTO ${LEDGER_TABLES.migrations} (name, hash) VALUES (${q(name)}, ${q(hash)})`)
+		yield* driver.execute(`INSERT INTO ${LEDGER_TABLES.migrations} (name, hash) ${DIRECT} VALUES (${q(name)}, ${q(hash)})`)
 	})
 
 export interface LeaseRow {
@@ -125,6 +130,6 @@ export const writeLease = (owner: string, seconds: number) =>
 	Effect.gen(function* () {
 		const driver = yield* MigrationDriver
 		yield* driver.execute(
-			`INSERT INTO ${LEDGER_TABLES.lease} (owner, expires_at) VALUES (${q(owner)}, now64(3) + toIntervalSecond(${Math.max(0, Math.trunc(seconds))}))`,
+			`INSERT INTO ${LEDGER_TABLES.lease} (owner, expires_at) ${DIRECT} VALUES (${q(owner)}, now64(3) + toIntervalSecond(${Math.max(0, Math.trunc(seconds))}))`,
 		)
 	})
