@@ -309,3 +309,53 @@ describe("backfill", () => {
 	})
 })
 
+
+describe("ClickHouse column changes other parts of the table depend on", () => {
+	const table = (columns: Record<string, unknown>, ttl?: string) =>
+		Effect.runSync(
+			S.entitiesOf([
+				CH.table("t", { columns: { id: CH.string, at: CH.dateTime, ...columns }, engine: CH.engine.mergeTree(), orderBy: ["id"], ...(ttl === undefined ? {} : { ttl }) } as never) as unknown as S.SchemaObject,
+			]),
+		)
+	const statements = (before: ReadonlyArray<S.SchemaEntity>, after: ReadonlyArray<S.SchemaEntity>) =>
+		S.diffSchemas(before, after, S.diffSchemas(before, after).missingHints).ops.flatMap((op) => S.renderOp(op))
+
+	it("changes the TTL before it drops the column the old one reads", () => {
+		expect(statements(table({ expires: CH.dateTime }, "expires"), table({}))).toEqual([
+			"ALTER TABLE t REMOVE TTL",
+			"ALTER TABLE t DROP COLUMN IF EXISTS expires SETTINGS mutations_sync = 2",
+		])
+	})
+
+	it("changes a default, and drops a computed column, before the column they read", () => {
+		const before = table({ raw: CH.string, label: CH.column(CH.string, { defaultExpr: "upper(raw)" }), size: CH.column(CH.uint64, { materialized: "length(raw)" }) })
+		expect(statements(before, table({ label: CH.column(CH.string, { defaultExpr: "upper(id)" }) }))).toEqual([
+			"ALTER TABLE t MODIFY COLUMN label String DEFAULT upper(id)",
+			"ALTER TABLE t DROP COLUMN IF EXISTS size SETTINGS mutations_sync = 2",
+			"ALTER TABLE t DROP COLUMN IF EXISTS raw SETTINGS mutations_sync = 2",
+		])
+	})
+
+	it("drops a computed column before the columns it reads, wherever they are declared", () => {
+		const drops = (columns: Record<string, unknown>) => statements(table(columns), table({})).map((sql) => /DROP COLUMN IF EXISTS (\S+)/.exec(sql)?.[1])
+		const c1 = CH.column(CH.string, { materialized: "upper(raw)" })
+		const c2 = CH.column(CH.string, { materialized: "concat(c1, 'x')" })
+		expect(drops({ c2, c1, raw: CH.string })).toEqual(["c2", "c1", "raw"])
+		expect(drops({ raw: CH.string, c1, c2 })).toEqual(["c2", "c1", "raw"])
+		// A default another default reads, declared after it.
+		expect(drops({ size: CH.column(CH.uint64, { defaultExpr: "n + 1" }), n: CH.column(CH.uint64, { defaultExpr: "1" }) })).toEqual(["size", "n"])
+		// A string, a function and a longer name are not the column.
+		expect(drops({ length: CH.uint64, raw: CH.string, size: CH.column(CH.uint64, { materialized: "length(raw_2) + position('raw', id)" }), raw_2: CH.string })).toEqual([
+			"length",
+			"raw",
+			"size",
+			"raw_2",
+		])
+	})
+
+	it("removes the kind of default the column has", () => {
+		expect(statements(table({ size: CH.column(CH.uint64, { materialized: "length(id)" }) }), table({ size: CH.uint64 }))).toEqual([
+			"ALTER TABLE t MODIFY COLUMN size REMOVE MATERIALIZED",
+		])
+	})
+})
