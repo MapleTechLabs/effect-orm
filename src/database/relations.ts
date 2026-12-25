@@ -6,7 +6,7 @@
 // derives its tenant scope the way any other query does, and `run` checks it.
 // See design/relations.md for why this and not JSON aggregation.
 
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { compileCH, type CompiledQueryDecodeError } from "../ch/compile"
 import { QueryBuilderDefect, type QueryBuilderError } from "../ch/errors"
 import { and, lit, makeCond, makeExpr, not, type Condition, type Expr, type ParamsIn } from "../ch/expr"
@@ -19,7 +19,7 @@ import { custom, type ColumnDefs, type InferTS } from "../ch/types"
 import { PgNumber } from "../pg/types"
 import { fail } from "../ch/failure"
 import { known, raw } from "../sql/sql-fragment"
-import { Database, type DatabaseApi } from "./database"
+import { Database, TransactionOpen, type DatabaseApi } from "./database"
 import type { DatabaseError } from "./errors"
 
 type AnyTable = Table<string, any, any, any>
@@ -416,10 +416,15 @@ const relationOf = (relations: Relations, key: string, name: string): Effect.Eff
 	return relation === undefined ? Effect.die(new Error(`findMany: ${key} has no relation named ${name}`)) : Effect.succeed(relation)
 }
 
+/** How many relations of one level load at once, each on a connection of its own. */
+const CONCURRENT_RELATIONS = 10
+
 /**
  * Load the relations `level.with` asks for under `rows` of `table`: one query
- * per relation, then the next level under its rows. Then count the relations
- * `level._count` asks for: one grouped query per relation.
+ * per relation, then the next level under its rows. Count the relations
+ * `level._count` asks for: one grouped query per relation. None of them reads
+ * another's rows, so they run at once, except in a transaction, whose single
+ * connection takes one statement at a time.
  */
 const attach = (
 	tables: RelationTables,
@@ -435,8 +440,9 @@ const attach = (
 		if (names.length === 0 && counted.length === 0) return rows
 		const db = yield* Database
 		const parent = tables[key]!
+		const open = yield* Effect.serviceOption(TransactionOpen)
 		const loaded: Record<string, Map<unknown, Array<Row>>> = {}
-		for (const [name, spec] of names) {
+		const load = Effect.fnUntraced(function* (name: string, spec: true | Level | undefined) {
 			const relation = yield* relationOf(relations, key, name)
 			const target = tables[relation.target]!
 			const nested: Level = spec === true ? {} : (spec as Level)
@@ -456,9 +462,9 @@ const attach = (
 				else group.push(child)
 			}
 			loaded[name] = byKey
-		}
+		})
 		const counts: Record<string, Map<unknown, number>> = {}
-		for (const [name, spec] of counted) {
+		const count = Effect.fnUntraced(function* (name: string, spec: true | { readonly where?: LevelWhere } | undefined) {
 			const relation = yield* relationOf(relations, key, name)
 			const target = tables[relation.target]!
 			const where = spec === true ? undefined : spec!.where
@@ -478,7 +484,11 @@ const attach = (
 				for (const row of grouped) byKey.set(row.key, row.n)
 			}
 			counts[name] = byKey
-		}
+		})
+		yield* Effect.all(
+			[...names.map(([name, spec]) => load(name, spec as true | Level)), ...counted.map(([name, spec]) => count(name, spec))],
+			{ concurrency: Option.isSome(open) ? 1 : CONCURRENT_RELATIONS, discard: true },
+		)
 		return rows.map((row) => {
 			const out: Row = { ...row }
 			for (const [name] of names) {
@@ -499,8 +509,9 @@ const attach = (
  * Read rows of one table with the relations `with` names, nested to any depth.
  * Each level is one statement, `WHERE <key> IN (...)` over the keys of the
  * level above, decoded through its own row codec. A level whose parents carry
- * one tenant is pinned to it. Levels are separate statements: run `findMany`
- * inside `transaction` for one snapshot across them.
+ * one tenant is pinned to it. The relations of one level load at the same time,
+ * up to 10, except in a transaction. Levels are separate statements: run
+ * `findMany` inside `transaction` for one snapshot across them.
  *
  * `where` gets the level's relation filters as its second argument, and
  * `_count` counts a `many` relation with one grouped statement per level.
