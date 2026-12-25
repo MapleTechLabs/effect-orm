@@ -34,6 +34,7 @@ const fake = (answer: (sql: string) => ReadonlyArray<object>, dialect: typeof PG
 				executeStream: () => Stream.empty,
 			}),
 			compiler: Statement.makeCompilerSqlite(),
+			driver: "effect-orm-test",
 			spanAttributes: [],
 		})
 		return { db: Db.fromSqlClient(client, { dialect: dialect as typeof PG.postgresDialect }), statements }
