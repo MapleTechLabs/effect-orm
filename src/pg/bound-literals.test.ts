@@ -182,6 +182,20 @@ describe("values that look the same", () => {
 		}),
 	)
 
+	it("values that JSON writes alike are two params", () => {
+		const Loose = PG.table("loose", {
+			columns: { id: PG.int4, number: PG.custom("float8", Schema.Number), json: PG.custom("jsonb", Schema.Unknown) },
+			primaryKey: ["id"],
+		})
+		const compiled = PG.compileUnsafe(
+			PG.from(Loose)
+				.select("id")
+				.where(($) => [$.number.neq(NaN), $.number.neq(Infinity), $.json.neq([1n]), $.json.neq(["1"]), $.json.neq([{ bigint: "1" }])]),
+			{},
+		)
+		expect(compiled.parameters).toEqual([NaN, Infinity, [1n], ["1"], [{ bigint: "1" }]])
+	})
+
 	it.effect("one text compared with columns of two types is two params, since Postgres gives a param one type", () =>
 		Effect.gen(function* () {
 			yield* setup
