@@ -10,7 +10,7 @@ import { fail } from "../ch/failure"
 import { Schema, type DateTime } from "effect"
 import { QueryBuilderDefect, QueryBuilderError } from "../ch/errors"
 import { makeCond, makeExpr, type Condition, type Expr } from "../ch/expr"
-import { schemaOf, withoutNull } from "../ch/define-fn"
+import { coalesceSchema, schemaOf, withoutNull } from "../ch/define-fn"
 import { compile, known, str } from "../sql/sql-fragment"
 import { encodeLiteral } from "../ch/literal"
 import { jsonPathSchema, type JsonContained, type JsonKey, type JsonPath, type JsonPathValue } from "../ch/json-path"
@@ -125,12 +125,15 @@ export const upper = <Q = never>(expr: Expr<string, Q>): Expr<string, Q | Postgr
 export const length = <Q = never>(expr: Expr<string, Q>): Expr<number, Q | PostgresOnly> =>
 	makeExpr(scalar.lazy(() => `length(${sql(expr)})`), T.int4.schema as Schema.Codec<number, unknown>)
 
-/** `coalesce(expr, fallback)`, no longer nullable. */
-export const coalesce = <A, Q1 = never, Q2 = never>(expr: Expr<A | null, Q1>, fallback: Expr<A, Q2>): Expr<A, Q1 | Q2> =>
-	makeExpr(
+/** `coalesce(expr, fallback)`, decoding as either one does. NULL only when both can be. */
+export const coalesce = <A, Q1 = never, Q2 = never>(expr: Expr<A | null, Q1>, fallback: Expr<A, Q2>): Expr<A, Q1 | Q2> => {
+	const first = schemaOf<A | null>(expr)
+	const second = schemaOf<A>(fallback)
+	return makeExpr(
 		scalar.lazy(() => `coalesce(${sql(expr)}, ${sql(fallback)})`),
-		schemaOf<A>(fallback) ?? withoutNull(schemaOf<A | null>(expr)),
+		coalesceSchema(first, second) ?? second ?? withoutNull(first),
 	)
+}
 
 /** `expr ->> key`: a jsonb field as text, NULL when it is absent. */
 export const jsonText = <Q = never>(expr: Expr<unknown, Q>, key: string): Expr<string | null, Q | PostgresOnly> =>

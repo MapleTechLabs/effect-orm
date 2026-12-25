@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { makeExpr, type Condition, type Expr } from "../ch/expr"
-import { schemaOf } from "../ch/define-fn"
+import { coalesceSchema, schemaOf } from "../ch/define-fn"
 import { builtins, type MysqlOnly } from "../ch/functions/builtin"
 import { CHNumber } from "../ch/types"
 import { boolean, MysqlInteger } from "./types"
@@ -39,8 +39,14 @@ export const upper = <P>(expr: Expr<string | null, P>): Expr<string | null, P | 
 /** Text length in characters (`CHAR_LENGTH`; MySQL's `LENGTH` counts bytes). */
 export const length = <P>(expr: Expr<string | null, P>): Expr<number | null, P | MysqlOnly> =>
 	makeExpr(scalar.lazy(() => `CHAR_LENGTH(${sql(expr)})`, "length"), Schema.NullOr(integer))
-export const coalesce = <A, P1, P2>(first: Expr<A | null, P1>, fallback: Expr<A, P2>): Expr<A, P1 | P2 | MysqlOnly> =>
-	makeExpr(scalar.lazy(() => `COALESCE(${sql(first)}, ${sql(fallback)})`, "coalesce"), schemaOf<A>(fallback))
+/** `COALESCE(first, fallback)`, decoding as either one does. NULL only when both can be. */
+export const coalesce = <A, P1, P2>(first: Expr<A | null, P1>, fallback: Expr<A, P2>): Expr<A, P1 | P2 | MysqlOnly> => {
+	const schema = schemaOf<A>(fallback)
+	return makeExpr(
+		scalar.lazy(() => `COALESCE(${sql(first)}, ${sql(fallback)})`, "coalesce"),
+		coalesceSchema(schemaOf<A | null>(first), schema) ?? schema,
+	)
+}
 
 /**
  * A condition as a boolean value, to select it or `set` a column from it:

@@ -177,6 +177,10 @@ export const firstTyped =
 	(...args: Args): Schema.Codec<R, unknown> | undefined =>
 		schemaOfAny<R>(...args)
 
+/** `schema`, refusing a NULL on the wire before it is decoded. */
+const refusingNull = <R>(schema: Schema.Codec<R, unknown>): Schema.Codec<R, unknown> =>
+	Schema.Unknown.check(Schema.makeFilter((value) => value !== null)).pipe(Schema.decodeTo(schema))
+
 /**
  * Combine the possible values of `coalesce`/`ifNull` and extrema, excluding
  * NULL when a known non-nullable argument guarantees a value.
@@ -199,10 +203,30 @@ export const firstTypedNonNull =
 		const merged = mergeResultSchemas(schemas)
 		if (!merged) return undefined
 		const nonNullArg = schemas.some((schema) => schema !== undefined && !acceptsSqlNull(schema))
-		return nonNullArg
-			? Schema.Unknown.check(Schema.makeFilter((value) => value !== null)).pipe(Schema.decodeTo(merged))
-			: merged
+		return nonNullArg ? refusingNull(merged) : merged
 	}
+
+/**
+ * How a two-argument `coalesce(first, fallback)` decodes: as either argument,
+ * and NULL only when both can be. `undefined` when either has no codec.
+ *
+ * Like {@link firstTypedNonNull}, but a plain `NullOr` loses its NULL member
+ * instead of being wrapped, so a derived column still takes the comparison
+ * values its type does.
+ */
+export const coalesceSchema = <A>(
+	first: Schema.Codec<A | null, unknown> | undefined,
+	fallback: Schema.Codec<A, unknown> | undefined,
+): Schema.Codec<A, unknown> | undefined => {
+	if (first === undefined || fallback === undefined) return undefined
+	const either = [first, fallback] as ReadonlyArray<Schema.Codec<A, unknown>>
+	if (either.every(acceptsSqlNull)) return mergeResultSchemas(either)
+	// A codec that transforms NULL itself has no member to take out.
+	const merged = mergeResultSchemas(
+		either.map((schema) => (schema.ast.encoding === undefined ? (withoutNull<A>(schema) ?? schema) : schema)),
+	)!
+	return acceptsSqlNull(merged) ? refusingNull(merged) : merged
+}
 
 /** The result is one element of argument `index`'s array — `arrayJoin`,
  *  `arrayElement`. */
