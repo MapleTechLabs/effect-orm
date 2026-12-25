@@ -46,6 +46,14 @@ MySQL.compileUnionUnsafe(MySQL.unionAll(withLiteral, withDecimal), {}, { dialect
 // SELECT * FROM (SELECT `prices`.`amount` AS `v` FROM `prices`) AS `__union_branch`
 ```
 
+MySQL and MariaDB read every row of every branch before they apply the outer `ORDER BY … LIMIT`. So
+there a union with both also writes them into its branches, each cut to `limit + offset` rows, which
+an index on the sort key can serve. It does so when every `orderBy` alias is a plain column of the
+same declared number, `date`, `datetime` or `boolean` type in every branch, or the same `varchar` column (255
+or shorter) of the same table. Text of two tables may differ in collation, so ordering by it leaves
+the branches as they are; so does an expression. A branch with its own `limit`, `groupBy`
+or `distinct` is never changed.
+
 > **Numeric branch types.** ClickHouse has no common type for some numeric pairs (`UInt64` and
 > `Int64`, `Int64` and `Float64`): it makes the column a `Variant`, which ORDER BY refuses, or,
 > with `use_variant_as_common_type = 0`, rejects the union. So on ClickHouse the union's `orderBy`

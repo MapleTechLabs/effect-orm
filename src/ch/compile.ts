@@ -1615,6 +1615,60 @@ function mixedNumberColumns(queries: ReadonlyArray<CHQuery<any, any, any, any>>,
 	return casts
 }
 
+/** Column types MySQL and MariaDB order the same way in a table and in a union of it. */
+const ORDERED_ALIKE = /^(tinyint|smallint|int|int unsigned|bigint|boolean|double|date|datetime\(3\)|decimal\(\d+,\d+\))$/
+
+/**
+ * What an order key is ordered as, or `undefined` when a branch might order it
+ * unlike the union: keys that agree in every branch sort alike there. A number
+ * or a time is its declared type. Text sorts by its column's collation, which
+ * a table does not declare, so it is that one column of that one table, and
+ * short enough (1,020 bytes) for the server to compare whole.
+ */
+const orderedAs = (query: CHQuery<any, any, any, any>, expr: unknown): string | undefined => {
+	if (!isExprLike(expr)) return undefined
+	const type = columnTypeOf(expr as Expr<any>)
+	const column = plainColumn(expr.toFragment())
+	if (type === undefined || column === undefined) return undefined
+	if (ORDERED_ALIKE.test(type.sql)) return type.sql
+	const { fromQuery, fromUnion, tableFragment, ctes, tableName } = query._state
+	const length = /^varchar\((\d+)\)$/.exec(type.sql)?.[1]
+	const alias = `${sourceAlias(query._state)}.`
+	return length !== undefined && Number(length) <= 255 && !fromQuery && !fromUnion && tableFragment === undefined && ctes.length === 0 && column.startsWith(alias)
+		? JSON.stringify([tableName, column.slice(alias.length)])
+		: undefined
+}
+
+/**
+ * A union's branches, each cut to the rows its `ORDER BY … LIMIT` can return,
+ * where the dialect does not do that itself: the first `limit + offset` rows of
+ * the union are among the first `limit + offset` of each branch. Only for a
+ * union whose keys every branch orders alike, and only the branches that are
+ * plain rows: one that groups, is DISTINCT or has its own LIMIT is left as it is.
+ */
+const limitedBranches = (state: CHUnionQuery<any>["_state"]): ReadonlyArray<CHQuery<any, any, any, any>> => {
+	const { queries, outerOrderBySpecs: specs, outerLimitValue: limit, outerOffsetValue: offset = 0 } = state
+	if (currentDialect().clauses.limitUnionBranches !== true || limit == null || specs.length === 0) return queries
+	const rows = limit + offset
+	if (![limit, offset, rows].every((n) => Number.isSafeInteger(n) && n >= 0)) return queries
+	const alike = specs.every((spec) => {
+		// A malformed spec is reported where the union's own ORDER BY is written.
+		if (!Array.isArray(spec) || (spec[1] !== "asc" && spec[1] !== "desc")) return false
+		const kinds = queries.map((q) => orderedAs(q, selectExprsOf(q)?.[spec[0]]))
+		return kinds[0] !== undefined && kinds.every((kind) => kind === kinds[0])
+	})
+	if (!alike) return queries
+	return queries.map((q) => {
+		const own = q._state
+		if (own.limitValue != null || own.offsetValue != null || own.distinct !== undefined || own.groupByKeys.length > 0 || own.havingFn !== undefined) return q
+		const orderByFn = ($: any) => {
+			const selected = selectRecordOf(own, $) ?? {}
+			return specs.map(([alias, direction]) => [selected[alias], direction] as const)
+		}
+		return { ...q, _state: { ...own, orderBySpecs: [], orderByFn, limitValue: rows } }
+	})
+}
+
 function compileUnionInner<Output extends Record<string, any>, Params extends Record<string, any>>(
 	union: CHUnionQuery<Output>,
 	params: Params,
@@ -1640,7 +1694,7 @@ function compileUnionInner<Output extends Record<string, any>, Params extends Re
 	if (state.queries.some((q) => q._state.lock !== undefined)) {
 		return fail(new QueryBuilderDefect({ message: "unionAll: a branch cannot take a row lock; lock in a query over the union instead" }),failedQuery<Output, undefined>())
 	}
-	const subQueries = state.queries.map((q) =>
+	const subQueries = limitedBranches(state).map((q) =>
 		compileInner(q, params, { skipFormat: true, deferParams, nested: true, selectKeys, enclosingCtes }),
 	)
 	const mixedNumbers = mixedNumberColumns(state.queries, selectKeys)
