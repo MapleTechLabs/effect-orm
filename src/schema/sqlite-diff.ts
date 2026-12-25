@@ -77,6 +77,7 @@ export const diffSqliteSchemas = (
 		diffTable(
 			{ table: before, columns: columns(prev, name), uniques: partsOf(pick(prev, "unique"), name) },
 			{ table: after, columns: columns(next, name), uniques: partsOf(pick(next, "unique"), name) },
+			[...new Set([...partsOf(pick(prev, "index"), name), ...partsOf(pick(next, "index"), name)].map((i) => i.name))].sort(),
 			ops,
 			confirm,
 		)
@@ -138,6 +139,7 @@ const droppable = (name: string, before: TableState): boolean =>
 const diffTable = (
 	before: TableState,
 	after: TableState,
+	indexes: ReadonlyArray<string>,
 	ops: Array<SqliteMigrationOp>,
 	confirm: (needed: Hint | ReadonlyArray<Hint>, op: SqliteMigrationOp) => void,
 ): void => {
@@ -163,6 +165,8 @@ const diffTable = (
 			columns: after.columns,
 			uniques: after.uniques,
 			copy: after.columns.filter((c) => old.has(c.name)).map((c) => c.name),
+			indexes,
+			formerUniques: before.uniques.filter((was) => !after.uniques.some((is) => same(was, is))),
 		}
 		confirm([...dropped, ...retyped].map((c) => dropHint(c.name)), rebuild)
 		return

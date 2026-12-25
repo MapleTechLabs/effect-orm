@@ -287,6 +287,31 @@ layer(Live, { excludeTestServices: true })("Database on PGlite", (it) => {
 		}),
 	)
 
+	it.effect("a caught statement error does not turn a transaction Postgres rolled back into a success", () =>
+		Effect.gen(function* () {
+			const table = yield* freshTable
+			yield* insert(table, 1)
+			let hook = false
+			const error = yield* Effect.flip(
+				Db.transaction(
+					Effect.gen(function* () {
+						yield* insert(table, 2)
+						yield* Db.afterCommit(Effect.sync(() => void (hook = true)))
+						yield* Effect.ignore(insert(table, 1))
+					}),
+				),
+			)
+			assert(error instanceof Db.TransactionCommitFailed)
+			expect(error.sqlState).toBe("25P02")
+			expect(hook).toBe(false)
+			expect(yield* ids(table)).toEqual([1])
+
+			// A savepoint takes the failure back, so the rest is kept.
+			yield* Db.transaction(Effect.andThen(insert(table, 2), Effect.ignore(Db.transaction(insert(table, 1)))))
+			expect(yield* ids(table)).toEqual([1, 2])
+		}),
+	)
+
 	it.effect("refuses settings or retry on a nested transaction", () =>
 		Effect.gen(function* () {
 			const table = yield* freshTable

@@ -31,6 +31,20 @@ describe("the MySQL dialect", () => {
 		expect(() => PG.compileUnsafe(PG.from(Items as any).select(($: any) => ({ set: MySQL.asBoolean($.id.eq(1)) })))).toThrow()
 	})
 
+	it("decodes coalesce as either argument", async () => {
+		const Jobs = MySQL.table("jobs", { at: MySQL.nullable(MySQL.datetime) })
+		const compiled = MySQL.compileUnsafe(
+			MySQL.from(Jobs).select(($) => ({ at: MySQL.coalesce($.at, MySQL.param.dateTime("since")) })),
+			{ since: new Date("2026-02-01T00:00:00Z") },
+		)
+		// mysql2 sends a DATETIME as a `Date`, and the text param as text.
+		const rows = await Effect.runPromise(compiled.decodeRows([{ at: new Date("2026-01-01T00:00:00.250Z") }, { at: compiled.parameters[0] }]))
+		expect(rows.map((row) => DateTime.formatIso(row.at))).toEqual(["2026-01-01T00:00:00.250Z", "2026-02-01T00:00:00.000Z"])
+
+		// Without a decoder for the first argument, the fallback's is used.
+		expect(MySQL.coalesce(MySQL.untypedExpr<number>("x"), MySQL.lit(2)).schema).toBeDefined()
+	})
+
 	it("writes backtick identifiers and positional placeholders", () => {
 		const compiled = MySQL.compileUnsafe(
 			MySQL.from(Items).select("id", "note").where(($) => [$.note.eq(MySQL.param.string("note")), $.id.gt(MySQL.param.int("id"))]),
