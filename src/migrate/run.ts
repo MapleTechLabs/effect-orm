@@ -23,6 +23,7 @@ import {
 	readLiveLeases,
 	recordMigration,
 	recordStep,
+	releaseLease,
 	renewLease,
 	writeLease,
 	type AppliedRow,
@@ -103,16 +104,18 @@ const withLease = <A, E, R>(
 	Effect.gen(function* () {
 		const held = (yield* readLiveLeases).find((lease) => lease.owner !== owner)
 		if (held !== undefined) return yield* leaseHeld(held)
+		let takenAt: string | undefined
 		return yield* Effect.gen(function* () {
 			yield* writeLease(owner, seconds)
 			// Two runs that both saw no lease: the older one wins, the other backs off.
 			// Each waits first, so that both see both leases.
 			yield* leaseSettled
 			const leases = yield* readLiveLeases
+			takenAt = leases.find((lease) => lease.owner === owner)?.takenAt
 			const first = leases[0]
 			if (first !== undefined && first.owner !== owner) return yield* leaseHeld(first)
 			return yield* work(first === undefined ? writeLease(owner, seconds) : renewLease(owner, seconds, first.takenAt))
-		}).pipe(Effect.ensuring(writeLease(owner, 0).pipe(Effect.ignore)))
+		}).pipe(Effect.ensuring(Effect.suspend(() => releaseLease(owner, takenAt)).pipe(Effect.ignore)))
 	})
 
 /** A statement of a pending migration, and whether an earlier run finished it. */

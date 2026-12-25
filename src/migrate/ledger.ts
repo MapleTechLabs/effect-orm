@@ -144,7 +144,7 @@ export const readLiveLeases = Effect.gen(function* () {
 
 const expiry = (seconds: number) => `now64(3) + toIntervalSecond(${Math.max(0, Math.trunc(seconds))})`
 
-/** Take a lease now, or release it with 0 seconds. */
+/** Take a lease now. */
 export const writeLease = (owner: string, seconds: number) =>
 	insertRow(`${LEDGER_TABLES.lease} (owner, expires_at)`, `${q(owner)}, ${expiry(seconds)}`)
 
@@ -154,3 +154,16 @@ export const renewLease = (owner: string, seconds: number, takenAt: string) =>
 		`${LEDGER_TABLES.lease} (owner, expires_at, written_at)`,
 		`${q(owner)}, ${expiry(seconds)}, fromUnixTimestamp64Milli(toInt64(${takenAt}))`,
 	)
+
+/**
+ * End a lease. Its row is always newer than the lease taken at `takenAt`: both
+ * can be stored within one millisecond, or by replicas whose clocks differ.
+ */
+export const releaseLease = (owner: string, takenAt: string | undefined) => {
+	const justAfter = (time: string) => `${time} + toIntervalMillisecond(1)`
+	const writtenAt =
+		takenAt === undefined
+			? justAfter("now64(3)")
+			: `greatest(now64(3), ${justAfter(`fromUnixTimestamp64Milli(toInt64(${takenAt}))`)})`
+	return insertRow(`${LEDGER_TABLES.lease} (owner, expires_at, written_at)`, `${q(owner)}, now64(3), ${writtenAt}`)
+}

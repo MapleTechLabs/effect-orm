@@ -305,9 +305,10 @@ How a run behaves:
 - **A lease** in `_effect_orm_migration_lease` stops a second run while one is active: it fails
   with `MigrateLeaseHeld`, naming the `owner` and when the lease expires. `run` takes `owner` (a
   name for this run; random by default) and `leaseSeconds`; each finished statement renews the
-  lease. It is best effort: a run waits 100 ms for the leases of others to show up, so two runs
+  lease. Give every run its own `owner`: two runs with the same one do not stop each other. The
+  lease is best effort: a run waits 100 ms for the leases of others to show up, so two runs
   starting together can both proceed where an insert or a replica takes longer. Serialize
-  deploys if that matters.
+  deploys if that matters, and do not run two versions of this package side by side.
 - **A rejected statement** fails the run with `MigrateStepFailed` (`migration`, `step`, `sql`, the
   server's error as `cause`). Rerunning resumes at that statement.
 - **No rollback.** Write a new migration. Prefer expand, then contract: add the new shape, move
