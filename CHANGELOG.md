@@ -1,5 +1,16 @@
 # @maple-dev/effect-orm
 
+## 2.0.0
+
+### Major Changes
+
+- b225b55: `PG.int8` refuses a value past 2^53 (`Number.MAX_SAFE_INTEGER`) with an error, as `MySQL.bigint` and `SQLite.integer` already do. It used to round it, so two ids, or two tenants, could become the same number, and a lookup or a relation could then return the other one's row. `findMany` also refuses to load a relation from such a rounded key or tenant on every database, such as a ClickHouse `UInt64`; a key in a float column is exact and still works.
+  
+  **Breaking:** a query that reads, compares or writes such a value through `PG.int8` now fails as a whole instead of rounding it. Besides ids this meets nanosecond timestamps, `max` and `coalesce` over them, a server default such as the largest `int8` when it is returned, and a bound such as `lt(2 ** 63)`. Declare the column as a bigint, as docs/postgres.md shows, and with it the columns it is related to. `paginate` now takes several bigint keys.
+- b225b55: `findMany` with parent rows of several tenants gives each row only the related rows and `_count` of its own tenant, as it already did for one tenant and as relation filters do. Before, a level whose parent rows carried several tenants matched on the key alone, so ids that two tenants both use mixed their rows. A parent row whose tenant is NULL now has no related rows.
+  
+  **Breaking:** a relation meant to reach rows of another tenant (a shared owner, a globally unique id) finds none of them any more. Set `crossTenant: true` on that relation: `r.one("users", { from: "authorId", to: "id", crossTenant: true })`. Under `requireTenantScope` that level then runs without `crossTenant: true` on the whole `findMany`. Relations where one of the tables has no `tenantColumn` are unchanged. `crossTenant: false`, which 1.5.0 needed for this, is now the default and can go.
+
 ## 1.5.0
 
 ### Minor Changes
