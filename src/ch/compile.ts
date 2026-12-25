@@ -1770,10 +1770,12 @@ function renderParams(
 	sql: string,
 	params: Record<string, unknown>,
 	dialect: Dialect,
+	/** What the text before `sql` bound already: `sql`'s values number on from there. */
+	before?: Omit<RenderedParams, "sql">,
 ): RenderedParams {
 	const missing: Array<string> = []
-	const parameters: Array<unknown> = []
-	const sensitiveParameters: Array<number> = []
+	const parameters: Array<unknown> = before === undefined ? [] : [...before.parameters]
+	const sensitiveParameters: Array<number> = before === undefined ? [] : [...before.sensitiveParameters]
 	// Keyed by kind and name: `dateTime` and `dateTimeSeconds` read one value
 	// and encode it differently, so they are two bound values, not one.
 	const bound = new Map<string, string>()
@@ -2241,16 +2243,19 @@ const valueCells = (table: Table<string, ColumnDefs>, params: Record<string, unk
 	// placeholder and the map entry a param needs: most of a large insert's time.
 	const written = dialect.params._tag === "inline" && dialect.literal === sqlLiteral
 	const encoders = new Map<string, ReturnType<typeof valueEncoder>>()
+	const encoderOf = (column: string): ReturnType<typeof valueEncoder> => {
+		let encode = encoders.get(column)
+		if (encode === undefined) encoders.set(column, (encode = valueEncoder(table.columns[column]!.literalSchema)))
+		return encode
+	}
 	let next = 0
 	const cell = (column: string, value: unknown, context: string): string => {
 		if (value === undefined) return dialect.clauses.defaultInValues === false
 			? fail(new QueryBuilderDefect({ message: `${where}: ${dialect.name} has no per-cell DEFAULT in VALUES; group rows by their present columns` }), "NULL")
 			: "DEFAULT"
 		if (isExprLike(value)) return compileSqlFragment(value.toFragment())
-		let encode = encoders.get(column)
-		if (encode === undefined) encoders.set(column, (encode = valueEncoder(table.columns[column]!.literalSchema)))
 		const place = () => `${where}: ${context}, column ${column}`
-		const wire = encode(value, place)
+		const wire = encoderOf(column)(value, place)
 		if (written) {
 			// Text and safe integers, most cells, always have a literal; only the rest need the place in a message.
 			return checkedLiteral(dialect, wire, typeof wire === "string" || Number.isSafeInteger(wire) ? "" : place())
@@ -2261,7 +2266,54 @@ const valueCells = (table: Table<string, ColumnDefs>, params: Record<string, unk
 		if (isSensitive(value)) sensitiveLiterals.get()?.add(name)
 		return compileSqlFragment(param.of(insertWireValue, name).toFragment())
 	}
-	return { values, cell }
+	return { values, cell, encoderOf }
+}
+
+const INSERT_VALUE_KIND = (param.of(insertWireValue, "v") as unknown as { readonly _paramKind: string })._paramKind
+
+/**
+ * A VALUES list with its values bound in place: the text and parameters that
+ * `cell` and `renderParams` give, without a param and a placeholder per value,
+ * which is most of a large insert's time. The list must be the first text of
+ * its statement that binds anything. `undefined` when a value needs the other
+ * way: an expression, or text the driver would cut short.
+ */
+const bindRows = (
+	rows: ReadonlyArray<Readonly<Record<string, unknown>>>,
+	columns: ReadonlyArray<string>,
+	{ cell, encoderOf }: Pick<ReturnType<typeof valueCells>, "cell" | "encoderOf">,
+	where: string,
+	wrote: (column: string, value: unknown, wire: unknown) => void,
+): RenderedParams | undefined => {
+	const style = currentDialect().params
+	if (style._tag !== "bind") return undefined
+	const parameters: Array<unknown> = []
+	const sensitiveParameters: Array<number> = []
+	const encoders = columns.map(encoderOf)
+	const tuples: Array<string> = []
+	for (let index = 0; index < rows.length; index++) {
+		const row = rows[index]!
+		let tuple = ""
+		for (let i = 0; i < columns.length; i++) {
+			const column = columns[i]!
+			const value = row[column]
+			if (i > 0) tuple += ", "
+			if (value === undefined) {
+				tuple += cell(column, value, `row ${index}`)
+				wrote(column, value, undefined)
+				continue
+			}
+			if (isExprLike(value)) return undefined
+			const wire = encoders[i]!(value, () => `${where}: row ${index}, column ${column}`)
+			if (style.nulInText === false && typeof wire === "string" && wire.includes("\0")) return undefined
+			if (isSensitive(value)) sensitiveParameters.push(parameters.length)
+			parameters.push(wire)
+			tuple += style.placeholder(parameters.length, INSERT_VALUE_KIND)
+			wrote(column, value, wire)
+		}
+		tuples.push(`(${tuple})`)
+	}
+	return { sql: `VALUES ${tuples.join(", ")}`, parameters, sensitiveParameters }
 }
 
 /**
@@ -2401,7 +2453,8 @@ function compileInsert(insert: CHInsert<any, any, any, any>, params: Record<stri
 		return fail(new QueryBuilderDefect({ message: clientDefaultsMessage(where, "insert", unfilled) }), failedQuery<any, undefined>())
 	}
 	const dialect = currentDialect()
-	const { values, cell } = valueCells(table, params, where)
+	const writer = valueCells(table, params, where)
+	const { values, cell } = writer
 
 	// Every inserted row and any SET of its tenant must pin the same value.
 	// An upsert must also prove the tenant of the existing conflict row below.
@@ -2417,6 +2470,11 @@ function compileInsert(insert: CHInsert<any, any, any, any>, params: Record<stri
 			bounds.add(inlineParams(sql, values))
 		}
 	}
+
+	const head = (columns: ReadonlyArray<string>): string =>
+		`INSERT INTO ${quoteTable(table.name)} (${columns.map((column) => quoteIdent(columnSqlName(table.columns, column))).join(", ")})${writeSettingsClause(table, insert._state.settings, where)}\n`
+	/** The VALUES list, when its values are bound already. */
+	let boundRows: RenderedParams | undefined
 
 	const reads: Array<TenantSource> = []
 	let readBound: string | undefined
@@ -2445,6 +2503,18 @@ function compileInsert(insert: CHInsert<any, any, any, any>, params: Record<stri
 				conflictSql = onConflictClause(insert, cell, wroteSet, checkedConflict, written, (column) => unwritten.add(column))
 				columns = unwritten.size === 0 ? written : Object.keys(table.columns).filter((column) => written.includes(column) || unwritten.has(column))
 				if (tenant !== undefined && !columns.includes(tenant)) pinned = false
+				const boundTenants = new Map<unknown, string>()
+				let tenantPinned = true
+				boundRows = bindRows(rows, columns, writer, where, (column, value, wire) => {
+					if (column !== tenant) return
+					if (value === undefined || value === null) tenantPinned = false
+					else if (pinned && tenantPinned && !boundTenants.has(wire)) boundTenants.set(wire, checkedLiteral(clickhouseDialect, wire, `${where}: column ${column}`))
+				})
+				if (boundRows !== undefined) {
+					if (!tenantPinned) pinned = false
+					if (pinned) for (const literal of boundTenants.values()) bounds.add(literal)
+					return [columns, boundRows.sql, conflictSql, readScope] as const
+				}
 				const tuples = rows.map((row, index) => {
 					const context = `row ${index}`
 					const cells = columns.map((column) => {
@@ -2485,11 +2555,14 @@ function compileInsert(insert: CHInsert<any, any, any, any>, params: Record<stri
 	)
 
 	const returning = returningOf(table, insert._state.returningFn, where)
-	const rendered = renderParams(
-		`INSERT INTO ${quoteTable(table.name)} (${columns.map((column) => quoteIdent(columnSqlName(table.columns, column))).join(", ")})${writeSettingsClause(table, insert._state.settings, where)}\n${source}${conflictSql}${returning?.sql ?? ""}`,
-		values,
-		dialect,
-	)
+	const tail = `${conflictSql}${returning?.sql ?? ""}`
+	let rendered: RenderedParams
+	if (boundRows === undefined) rendered = renderParams(`${head(columns)}${source}${tail}`, values, dialect)
+	else {
+		// Names are all the text before VALUES holds here, and a dialect cannot write a param marker into one.
+		const rest = renderParams(tail, values, dialect, boundRows)
+		rendered = { ...rest, sql: `${head(columns)}${source}${rest.sql}` }
+	}
 	let tenantScope: TenantScope =
 		tenant === undefined
 			? (readScope ?? "untenanted")
