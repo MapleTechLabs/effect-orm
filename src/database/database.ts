@@ -346,6 +346,14 @@ const committed = (state: OpenState) =>
 		state.open = false
 	})
 
+// The client a `Database` was made from, for code that must see the client's
+// own transactions. A property, not a `WeakMap`, so a copy (`{ ...db }`) keeps it.
+const ClientKey: unique symbol = Symbol.for("@maple-dev/effect-orm/Database/client")
+
+/** The `SqlClient` behind a `Database` that `fromSqlClient` made. */
+export const clientOf = (database: DatabaseApi | undefined): SqlClient.SqlClient | undefined =>
+	(database as { readonly [ClientKey]?: SqlClient.SqlClient } | undefined)?.[ClientKey]
+
 /** A `Database` over an Effect `SqlClient`, typed with its dialect's function set. */
 export const fromSqlClient = <Functions extends string = string>(
 	sql: SqlClient.SqlClient,
@@ -739,7 +747,8 @@ export const fromSqlClient = <Functions extends string = string>(
 			? once(body, options)
 			: retryContention(once(body, options), options.retry === "contention" ? undefined : options.retry)
 
-	return { dialect, run, runWrite, batch, stream, query, execute, transaction, retryContention }
+	const database: DatabaseApi<Functions> = { dialect, run, runWrite, batch, stream, query, execute, transaction, retryContention }
+	return Object.assign(database, { [ClientKey]: sql })
 }
 
 const field = (value: unknown, key: string): unknown =>

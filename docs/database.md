@@ -572,7 +572,8 @@ export const authors = (org: string, ids: ReadonlyArray<number>) =>
 - **Params.** Call the lookup directly when the query has no `param.*` markers. Otherwise
   give them first with `.with(params)`, which checks them as `run` does.
 - **What shares a batch.** Lookups through the same `findById` that run at the same time, on
-  the same `Database`, in the same transaction (or both outside one), with equal params. A
+  the same `Database`, in the same transaction (or both outside one), with equal params. That
+  holds for `db.transaction` and for the client's own `sql.withTransaction`. A
   lookup inside a transaction never runs on another connection, and one outside never runs
   inside it. A key asked for twice is sent once.
 - **Tenant scope.** Put the tenant filter in the query, with a value or a param. Lookups with
