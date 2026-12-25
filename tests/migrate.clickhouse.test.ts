@@ -9,10 +9,13 @@ import { endpoint } from "./clickhouse-support"
 const user = process.env.EFFECT_ORM_CLICKHOUSE_USER ?? "default"
 const password = process.env.EFFECT_ORM_CLICKHOUSE_PASSWORD ?? ""
 
-const client = (database: string) => ClickhouseClient.layer({ url: endpoint!, username: user, password, database })
+type Settings = NonNullable<Parameters<typeof ClickhouseClient.layer>[0]["clickhouse_settings"]>
+
+const client = (database: string, settings: Settings = {}) =>
+	ClickhouseClient.layer({ url: endpoint!, username: user, password, database, clickhouse_settings: settings })
 
 /** A fresh database per test, dropped afterwards. */
-const withDatabase = <A, E>(body: Effect.Effect<A, E, Migrate.MigrationDriver | ClickhouseClient.ClickhouseClient>) =>
+const withDatabase = <A, E>(body: Effect.Effect<A, E, Migrate.MigrationDriver | ClickhouseClient.ClickhouseClient>, settings?: Settings) =>
 	Effect.gen(function* () {
 		const database = `eo_migrate_${Date.now()}_${Math.floor(Math.random() * 1e6)}`
 		const admin = yield* ClickhouseClient.ClickhouseClient
@@ -25,7 +28,7 @@ const withDatabase = <A, E>(body: Effect.Effect<A, E, Migrate.MigrationDriver | 
 					return Migrate.fromSqlClient(sql, { command: sql.asCommand })
 				}),
 			),
-			client(database),
+			client(database, settings),
 		)
 		return yield* body.pipe(
 			Effect.provide(scoped),
@@ -91,6 +94,27 @@ describe("migrate", () => {
 						expect(yield* Migrate.run({ migrations, strict: true })).toEqual([])
 						expect((yield* Migrate.status(migrations)).map((s) => s.state)).toEqual(["applied"])
 					}),
+				),
+			)
+		})
+
+		// Such a server answers an insert before it is stored, and stores it up to 10 seconds later.
+		it("finds its own ledger rows at once where inserts are asynchronous and not waited for", async () => {
+			await Effect.runPromise(
+				withDatabase(
+					Effect.gen(function* () {
+						const first = yield* generated([], [Events], [S.ORIGIN_ID])
+						const migrations = yield* Migrate.fromRecord({ "20261003000000_init": first.input })
+						expect(yield* Migrate.run({ migrations })).toHaveLength(1)
+						expect((yield* Migrate.status(migrations)).map((s) => s.state)).toEqual(["applied"])
+						expect(yield* Migrate.run({ migrations })).toEqual([])
+					}),
+					{
+						async_insert: 1,
+						wait_for_async_insert: 0,
+						async_insert_use_adaptive_busy_timeout: 0,
+						async_insert_busy_timeout_ms: 10_000,
+					} as Settings,
 				),
 			)
 		})
