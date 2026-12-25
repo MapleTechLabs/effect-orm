@@ -298,7 +298,8 @@ How a run behaves:
   statement whose SQL has since changed fails the run with `MigrateStepChanged` instead of being
   skipped: edit only the failed statement and those after it.
 - **Uncertain statements are never repeated.** `started` is journaled before a statement runs. If
-  the process dies, or the `done` row cannot be written, the statement may or may not have run, and
+  the process dies, the `done` row cannot be written, or a backfill or hand-written statement ends
+  in a client timeout or a dropped connection, the statement may or may not have run, and
   the next run stops there with `MigrateStepUncertain` (status `uncertain`). Check the database,
   then record what happened: `Migrate.resolveStep` or `effect-orm resolve <migration> <step>
   --ran | --not-ran`. A statement the server rejected is journaled `failed` and simply runs again.
