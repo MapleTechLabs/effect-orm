@@ -176,6 +176,18 @@ layer(Live, { excludeTestServices: true })("Request batching on PGlite", (it) =>
 		}
 	}
 
+	it.effect("lookups in two transactions open side by side never share a batch", () =>
+		Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient
+			// PGlite has one connection, so both stand on it: what tells them apart is the client's transaction value.
+			const connection = yield* sql.reserve
+			const inOwnTransaction = (id: number) => Effect.provideService(userById(id), sql.transactionService, [connection, 0])
+			const { value, sent } = yield* counted(withoutClient(Effect.forEach([1, 2], inOwnTransaction, { concurrency: "unbounded" })))
+			expect(value).toEqual(both)
+			assert.strictEqual(sent.length, 2)
+		}).pipe(Effect.scoped),
+	)
+
 	it.effect("batches on a copied Database, and never on one that does not know its client", () =>
 		Effect.gen(function* () {
 			const db = yield* Db.Database
