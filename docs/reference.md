@@ -81,6 +81,7 @@ upserts, pagination and transactions.
 | `innerJoin` / `leftJoin` / `crossJoin`                  | `(source, alias, on?)`: a table, a `TableFunction` (`SQLite.jsonEach(…)`), or a callback building one from the earlier sources' columns. `on`'s first argument also reads the earlier joins under their aliases |
 | `innerJoinQuery` / `leftJoinQuery` / `crossJoinQuery`   | `(query, alias, on?)`                                                 |
 | `withCTE(name, query)` / `withCTE(name, sql, options?)` | Typed query derives scope; SQL form can declare `options.tenantScope` |
+| `withRecursiveCTE(name, base, step, { distinct? })` | `WITH RECURSIVE`: `step` reads the CTE by its name. Postgres and SQLite |
 | `route("ingest")`                                       | Metadata only                                                         |
 | `crossTenant()`                                         | Forces `tenantScope: "cross-tenant"`                                  |
 
@@ -109,6 +110,7 @@ fluent method, and writes the same SQL. See [Pipeable, data-last queries](./quer
 | `Query.innerJoin` / `Query.leftJoin` / `Query.crossJoin`  | `(table, alias, on?)`           |
 | `Query.innerJoinQuery` / `Query.leftJoinQuery` / `Query.crossJoinQuery` | `(query, alias, on?)` |
 | `Query.withCTE(name, query)` / `Query.withCTE(name, sql, options?)` | `withCTE`             |
+| `Query.withRecursiveCTE(name, base, step, options?)` | `withRecursiveCTE`    |
 
 `CHUnionQuery` and the writes are not `Pipeable`; use their methods.
 

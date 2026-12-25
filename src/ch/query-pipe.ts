@@ -35,6 +35,7 @@ import type {
 } from "./query"
 import type { Table, TableFunction } from "./table"
 import type { ColumnDefs, InferTS, NullableColumnDefs, OutputToColumnDefs } from "./types"
+import type { AnyQuery, QueryParams, UnionBranchesFit } from "./union"
 
 export { from, fromQuery, fromUnion } from "./query"
 
@@ -716,4 +717,42 @@ export const withCTE: {
 } = dual(
 	(args) => isQuery(args[0]),
 	(self: CHQuery<any, any, any, any, any>, ...args: Array<any>) => (self.withCTE as (...args: Array<any>) => unknown)(...args),
+)
+
+/** `query.withRecursiveCTE(name, base, step, options?)`. A query first is data-first, as for {@link withCTE}. */
+export const withRecursiveCTE: {
+	<Base extends AnyQuery, Step extends AnyQuery>(
+		name: string,
+		base: Base,
+		step: Step & UnionBranchesFit<readonly [Base, Step]>,
+		options?: { readonly distinct?: boolean },
+	): <
+		Cols extends ColumnDefs,
+		Output extends Record<string, any>,
+		Joins extends Record<string, ColumnDefs>,
+		Source extends string,
+		Route extends string | undefined,
+		Params,
+	>(
+		self: CHQuery<Cols, Output, Joins, Route, Params, Source>,
+	) => CHQuery<Cols, Output, Joins, Route, Params | QueryParams<Base | Step>, Source>
+	<
+		Cols extends ColumnDefs,
+		Output extends Record<string, any>,
+		Joins extends Record<string, ColumnDefs>,
+		Source extends string,
+		Route extends string | undefined,
+		Params,
+		Base extends AnyQuery,
+		Step extends AnyQuery,
+	>(
+		self: CHQuery<Cols, Output, Joins, Route, Params, Source>,
+		name: string,
+		base: Base,
+		step: Step & UnionBranchesFit<readonly [Base, Step]>,
+		options?: { readonly distinct?: boolean },
+	): CHQuery<Cols, Output, Joins, Route, Params | QueryParams<Base | Step>, Source>
+} = dual(
+	(args) => isQuery(args[0]),
+	(self: CHQuery<any, any, any, any, any>, ...args: Array<any>) => (self.withRecursiveCTE as (...args: Array<any>) => unknown)(...args),
 )

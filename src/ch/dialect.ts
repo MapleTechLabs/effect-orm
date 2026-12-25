@@ -67,6 +67,8 @@ export interface DialectClauses {
 	/** Whether each `UNION ALL` branch is wrapped in parentheses. Postgres needs
 	 *  it for a branch with its own WITH, ORDER BY or LIMIT. */
 	readonly parenthesizeUnionBranches: boolean
+	/** Whether `WITH RECURSIVE` is written. Absent means a query with `withRecursiveCTE` fails to compile. */
+	readonly recursiveCte?: boolean
 	/** SQLite preserves branch-local ORDER BY/LIMIT by selecting from each branch. */
 	readonly wrapUnionBranches?: boolean
 	/** The LIMIT written before an OFFSET when the caller gave none, where

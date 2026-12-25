@@ -52,6 +52,7 @@ const typeConstructors = [
 const types = typeConstructors.map((name) => `type:${name}`)
 
 const exemptions = {
+	"query:withRecursiveCTE": "Refused on ClickHouse; src/pg/recursive-cte.test.ts runs it on Postgres and SQLite.",
 	"type:CHNumber": "Wire codec, exercised by all numeric descriptor fixtures in both quote64 modes.",
 	"type:custom":
 		"Caller-defined SQL types and codecs; no finite dialect contract. Public tarball smoke exercises the factory.",
@@ -142,6 +143,8 @@ export const coreInventory = [
 ].sort()
 
 const coreExemptions = {
+	"query:withRecursiveCTE":
+		"Written for Postgres and SQLite only; src/pg/recursive-cte.test.ts runs it on both, and pins what the others are refused with.",
 	"param:dateTimeString":
 		"Typed for string-decoded timestamp columns, which the shared fixture does not declare. Live on ClickHouse in deep-codecs; on Postgres in the typed-literals fixture.",
 	"param:dateTimeSeconds":

@@ -109,6 +109,44 @@ table's name is written as given, so a CTE called `by service` would need the ta
 
 _(Backed by `docs/unions-and-ctes.md > Selecting from a CTE`.)_
 
+### A CTE that reads itself
+
+On Postgres and SQLite, `withRecursiveCTE(name, base, step)` walks a tree or a chain. `base` gives
+the first rows. `step` reads the rows that the last round added, from the CTE by its name, and runs
+until a round adds none:
+
+```ts title="recursive-cte.ts"
+import * as PG from "@maple-dev/effect-orm/postgres"
+
+const Accounts = PG.table("accounts", {
+	columns: { number: PG.text, parent: PG.nullable(PG.text), name: PG.text },
+	primaryKey: ["number"],
+})
+const Tree = PG.table("tree", { external: true, columns: { number: PG.text, name: PG.text, depth: PG.int4 } })
+
+// Every account under account 1, with how deep it is.
+export const under = PG.from(Tree)
+	.withRecursiveCTE(
+		"tree",
+		PG.from(Accounts)
+			.select(($) => ({ number: $.number, name: $.name, depth: PG.lit(0) }))
+			.where(($) => [$.number.eq("1")]),
+		PG.from(Accounts, "a")
+			.innerJoin(Tree, "t", (a, t) => a.parent.eq(t.number))
+			.select(($) => ({ number: $.number, name: $.name, depth: $.t.depth.add(1) })),
+	)
+	.select("number", "name", "depth")
+	.orderBy(["number", "asc"])
+```
+
+- Both parts select the same aliases, of types that fit, as the branches of a `unionAll` do.
+- Data with a cycle never ends. `{ distinct: true }` drops a row that was found before (`UNION`),
+  which ends the walk when the rows themselves repeat: leave a counter such as `depth` out.
+- Ordering and limits go on the query that reads the CTE.
+- The CTE is `"single-tenant"` when `base` and `step` are bound to the same tenant. The step has to
+  filter its own tables too: a parent id alone does not keep it to one tenant.
+- The other dialects refuse it with a `QueryBuilderDefect`.
+
 ### The string form declares its own scope
 
 `withCTE(name, sql, { tenantScope })` takes a pre-compiled body, for the rare case where that is

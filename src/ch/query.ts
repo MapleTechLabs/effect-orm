@@ -276,6 +276,8 @@ export interface CHQueryState {
 		name: string
 		sql?: string
 		query?: CHQuery<any, any, any>
+		/** Set for `WITH RECURSIVE`: what adds rows to `query`'s, reading the CTE by its name. */
+		recursive?: { readonly step: CHQuery<any, any, any>; readonly distinct: boolean }
 		tenantScope?: TenantScope
 	}>
 }
@@ -596,6 +598,20 @@ export interface CHQuery<
 		sql: string,
 		options?: { readonly tenantScope?: TenantScope },
 	): CHQuery<Cols, Output, Joins, Route, Params, Source>
+
+	/**
+	 * Add a CTE that reads itself (`WITH RECURSIVE`): a tree, a chain, a range.
+	 * `base` gives the first rows. `step` runs on the rows that the last round
+	 * added, until a round adds none; it reads them from the CTE by its name, as
+	 * the query itself does. `distinct` drops a row that was found before, which
+	 * ends a walk through data with a cycle.
+	 */
+	withRecursiveCTE<Base extends import("./union").AnyQuery, Step extends import("./union").AnyQuery>(
+		name: string,
+		base: Base,
+		step: Step & import("./union").UnionBranchesFit<readonly [Base, Step]>,
+		options?: { readonly distinct?: boolean },
+	): CHQuery<Cols, Output, Joins, Route, Params | import("./union").QueryParams<Base | Step>, Source>
 }
 
 // Type utilities for extracting output types from queries
@@ -903,6 +919,11 @@ function makeQuery<
 					? { name, sql: sqlOrQuery, tenantScope: options?.tenantScope }
 					: { name, query: sqlOrQuery }
 			return makeQuery({ ...state, ctes: [...state.ctes, cte] })
+		},
+
+		withRecursiveCTE(name: string, base: CHQuery<any, any, any>, step: CHQuery<any, any, any>, options?: { readonly distinct?: boolean }): any {
+			const recursive = { step, distinct: options?.distinct === true }
+			return makeQuery({ ...state, ctes: [...state.ctes, { name, query: base, recursive }] })
 		},
 	}
 }

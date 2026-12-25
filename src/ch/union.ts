@@ -81,7 +81,7 @@ function makeUnionQuery<Output extends Record<string, any>>(state: CHUnionState)
 
 // Entry point
 
-type AnyQuery = CHQuery<ColumnDefs, any, any, any>
+export type AnyQuery = CHQuery<ColumnDefs, any, any, any>
 
 /** The aliases branch `O` disagrees with the first branch `O0` on: missing,
  *  extra, or of a type the first branch's column cannot hold. */

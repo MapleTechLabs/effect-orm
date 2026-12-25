@@ -897,12 +897,14 @@ function compileInner<
 		const resolvedCtes: Array<ResolvedCte> = []
 		for (const c of state.ctes) {
 			if (c.query) {
-				const compiled = compileInner(c.query, params, {
-					skipFormat: true,
-					deferParams,
-					nested: true,
-					enclosingCtes: [...(options?.enclosingCtes ?? []), ...resolvedCtes],
-				})
+				const enclosing = [...(options?.enclosingCtes ?? []), ...resolvedCtes]
+				const compiled = compileInner(c.query, params, { skipFormat: true, deferParams, nested: true, enclosingCtes: enclosing })
+				if (c.recursive !== undefined) {
+					resolvedCtes.push(recursiveCte(c.name, c.query, compiled, c.recursive, (step, self, selectKeys) =>
+						compileInner(step, params, { skipFormat: true, deferParams, nested: true, selectKeys, enclosingCtes: [...enclosing, self] }),
+					))
+					continue
+				}
 				resolvedCtes.push({
 					name: c.name,
 					sql: compiled.sql,
@@ -1112,7 +1114,7 @@ function compileInner<
 		// Prepend CTE definitions
 		if (resolvedCtes.length > 0) {
 			const cteDefs = resolvedCtes.map((c) => `${quoteAlias(c.name)} AS (\n${c.sql}\n)`).join(",\n")
-			sql = `WITH ${cteDefs}\n${sql}`
+			sql = `WITH ${state.ctes.some((c) => c.recursive !== undefined) ? "RECURSIVE " : ""}${cteDefs}\n${sql}`
 		}
 
 		// Once, at the top: a nested query's SQL is spliced into this one, and a
@@ -1253,6 +1255,40 @@ function assertDistinctNames(state: CHQueryState): void {
 			return fail(new QueryBuilderDefect({ message: `CHQuery: withCTE(${JSON.stringify(cte.name)}) is defined twice` }), undefined)
 		}
 		ctes.add(cte.name)
+	}
+}
+
+/**
+ * The body of a `WITH RECURSIVE` CTE and its tenant scope. The step sees the CTE
+ * with the scope of `base`: rows of one tenant, if every round keeps to it. That
+ * holds when the step, reading such rows, is bound to the same tenant itself.
+ */
+function recursiveCte(
+	name: string,
+	base: CHQuery<any, any, any>,
+	first: CompiledQuery<any, any>,
+	{ step, distinct }: { readonly step: CHQuery<any, any, any>; readonly distinct: boolean },
+	compileStep: (step: CHQuery<any, any, any>, self: ResolvedCte, selectKeys: ReadonlyArray<string>) => CompiledQuery<any, any>,
+): ResolvedCte {
+	const where = `CHQuery: withRecursiveCTE(${JSON.stringify(name)})`
+	const self: ResolvedCte = { name, sql: "", tenantScope: first.tenantScope, tenantBound: tenantBoundOf(first) }
+	const { clauses, name: dialectName } = currentDialect()
+	if (clauses.recursiveCte !== true) {
+		return fail(new QueryBuilderDefect({ message: `${where} is not written for the ${dialectName} dialect` }), self)
+	}
+	for (const { _state: state } of [base, step]) {
+		if (state.orderBySpecs.length > 0 || state.orderByFn !== undefined || state.limitValue !== undefined || state.offsetValue !== undefined || state.lock !== undefined) {
+			return fail(new QueryBuilderDefect({ message: `${where}: orderBy, limit, offset and row locks belong on the query that reads the CTE` }), self)
+		}
+	}
+	const next = compileStep(step, self, Object.keys(selectExprsOf(base) ?? {}))
+	const sameTenant = first.tenantScope === next.tenantScope && tenantBoundOf(first) === tenantBoundOf(next)
+	const branch = (sql: string) => (clauses.parenthesizeUnionBranches ? `(\n${sql}\n)` : sql)
+	return {
+		...self,
+		sql: `${branch(first.sql)}\n${distinct ? "UNION" : "UNION ALL"}\n${branch(next.sql)}`,
+		tenantScope: sameTenant ? first.tenantScope : "cross-tenant",
+		tenantBound: sameTenant ? tenantBoundOf(first) : undefined,
 	}
 }
 
