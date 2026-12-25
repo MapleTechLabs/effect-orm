@@ -6,7 +6,7 @@
 // as a `Date` or text, binary as a `Buffer`, and JSON parsed (MySQL) or as
 // text (MariaDB, where JSON is LONGTEXT).
 import { Schema, SchemaGetter } from "effect"
-import { brand, custom, type CHType } from "../ch/types"
+import { brand, custom, orNull, type CHType } from "../ch/types"
 import { MysqlDateTime, MysqlDateTimeLiteral } from "./datetime"
 
 export { dateTimeNow, mysqlDateTimeText } from "./datetime"
@@ -136,8 +136,8 @@ export const json = <A, I>(schema: Schema.Codec<A, I>) =>
 export const nullable = <Tag extends string, A, I>(type: MysqlType<Tag, A, I>): MysqlType<"Nullable", A | null, I | null> => ({
 	_tag: "Nullable",
 	sql: type.sql,
-	schema: Schema.NullOr(type.schema),
-	literalSchema: Schema.NullOr(type.literalSchema),
+	schema: orNull(type.schema),
+	literalSchema: orNull(type.literalSchema),
 	element: type,
 })
 
