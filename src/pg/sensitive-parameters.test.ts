@@ -51,6 +51,17 @@ describe("sensitiveParameters", () => {
 		expect(compiled.sensitiveParameters).toEqual([0, 1])
 	})
 
+	it("marks the plain copy of a Redacted value too, bound for a column of another type, in either order", () => {
+		const Visits = PG.table("visits", { columns: { code: doorCode, day: PG.custom("date", Schema.String) }, primaryKey: ["code"] })
+		const secret = "2026-01-31"
+		const from = PG.from(Visits).select("day")
+		const first = PG.compileUnsafe(from.where(($) => [$.code.eq(Redacted.make(secret)), $.day.eq(secret), $.day.neq("2026-02-01")]), {})
+		expect(first.parameters).toEqual([secret, secret, "2026-02-01"])
+		expect(first.sensitiveParameters).toEqual([0, 1])
+		const last = PG.compileUnsafe(from.where(($) => [$.day.neq("2026-02-01"), $.day.eq(secret), $.code.eq(Redacted.make(secret))]), {})
+		expect(last.sensitiveParameters).toEqual([1, 2])
+	})
+
 	it("is absent when no value is Redacted", () => {
 		const compiled = PG.compileUnsafe(PG.from(Codes).select(($) => ({ id: $.id })).where(($) => [$.id.eq(5)]))
 		expect(compiled.sensitiveParameters).toBeUndefined()
