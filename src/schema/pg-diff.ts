@@ -56,13 +56,17 @@ const opOrder: Record<PgMigrationOp["op"], number> = {
 	drop_table: 7,
 	create_table: 8,
 	add_column: 9,
-	alter_column: 10,
-	set_primary_key: 11,
+	// Before the columns change: a column that leaves the key can only then become nullable.
+	set_primary_key: 10,
+	alter_column: 11,
 	add_unique: 12,
 	create_index: 13,
 	add_foreign_key: 14,
 	drop_enum: 15,
 }
+
+/** One column across tables; NUL cannot be in a name. */
+const columnKey = (table: string, column: string): string => `${table}\0${column}`
 
 export const diffPgSchemas = (
 	prev: ReadonlyArray<PgSchemaEntity>,
@@ -105,18 +109,29 @@ export const diffPgSchemas = (
 		diffPrimaryKey(before, after, ops)
 	}
 
+	// Postgres rebuilds an index and a foreign key on a column whose type changes, but not a
+	// predicate comparing it as the old type, nor a key whose two sides change one after the
+	// other. Those are dropped first and created again.
+	// `public.status` and `status` are one type to the database.
+	const typeName = (type: string) => type.replace(/^public\./, "")
+	const retyped = new Set(ops.flatMap((op) => (op.op === "alter_column" && typeName(op.from.type) !== typeName(op.to.type) ? [columnKey(op.to.table, op.to.name)] : [])))
+	const recreated = (e: PgIndexEntity | PgUniqueEntity | PgForeignKeyEntity): boolean =>
+		e.kind === "foreign_key"
+			? e.columns.some((c) => retyped.has(columnKey(e.table, c))) && e.foreignColumns.some((c) => retyped.has(columnKey(e.foreignTable, c)))
+			: e.kind === "index" && e.where !== null && columnsOf(nextColumns, e.table).some((c) => retyped.has(columnKey(e.table, c.name)) && e.where!.includes(c.name))
+
 	// Indexes and foreign keys are diffed whole, across tables: one that moved
 	// tables, or belongs to a table that was dropped and re-created, is a drop
 	// and a create like any other change.
-	diffNamed(byKind(prev, "index"), byKind(next, "index"), prevTables, ops, {
+	diffNamed(byKind(prev, "index"), byKind(next, "index"), prevTables, recreated, ops, {
 		drop: (i: PgIndexEntity) => ({ op: "drop_index", table: i.table, name: i.name }),
 		create: (i: PgIndexEntity) => ({ op: "create_index", index: i }),
 	})
-	diffNamed(byKind(prev, "unique"), byKind(next, "unique"), prevTables, ops, {
+	diffNamed(byKind(prev, "unique"), byKind(next, "unique"), prevTables, recreated, ops, {
 		drop: (u: PgUniqueEntity) => ({ op: "drop_unique", table: u.table, name: u.name }),
 		create: (u: PgUniqueEntity) => ({ op: "add_unique", unique: u }),
 	})
-	diffNamed(byKind(prev, "foreign_key"), byKind(next, "foreign_key"), prevTables, ops, {
+	diffNamed(byKind(prev, "foreign_key"), byKind(next, "foreign_key"), prevTables, recreated, ops, {
 		drop: (fk: PgForeignKeyEntity) => ({ op: "drop_foreign_key", table: fk.table, name: fk.name }),
 		create: (fk: PgForeignKeyEntity) => ({ op: "add_foreign_key", foreignKey: fk }),
 	})
@@ -271,6 +286,7 @@ const diffNamed = <E extends PgIndexEntity | PgUniqueEntity | PgForeignKeyEntity
 	before: Map<string, E>,
 	after: Map<string, E>,
 	prevTables: Map<string, PgTableEntity>,
+	recreated: (e: E) => boolean,
 	ops: Array<PgMigrationOp>,
 	make: { readonly drop: (e: E) => PgMigrationOp; readonly create: (e: E) => PgMigrationOp },
 ): void => {
@@ -279,7 +295,7 @@ const diffNamed = <E extends PgIndexEntity | PgUniqueEntity | PgForeignKeyEntity
 	// correct, and keeps a foreign key from another table from blocking the DROP TABLE.
 	for (const [key, entity] of after) {
 		const old = before.get(key)
-		if (old !== undefined && same(old, entity)) continue
+		if (old !== undefined && same(old, entity) && !recreated(entity)) continue
 		if (old !== undefined) ops.push(make.drop(old))
 		ops.push(make.create(entity))
 	}

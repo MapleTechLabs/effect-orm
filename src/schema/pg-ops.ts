@@ -139,6 +139,9 @@ export const labelOfPg = (op: PgMigrationOp): PgOpLabel => {
 	}
 }
 
+/** `varchar(n)`, `char(n)` and arrays of them, under any of their names. */
+const LENGTH_LIMITED = /^(character varying|varchar|character|char|bpchar)\s*\(/i
+
 /** The statements one op runs, in order. */
 export const renderPgOp = (op: PgMigrationOp): ReadonlyArray<string> => {
 	switch (op.op) {
@@ -163,22 +166,27 @@ export const renderPgOp = (op: PgMigrationOp): ReadonlyArray<string> => {
 			const name = pgIdent(to.name)
 			const out: Array<string> = []
 			const typeChanged = from.type !== to.type
-			// The old default may not cast to the new type, so it goes before the type changes.
-			if (from.default !== null && (to.default === null || (typeChanged && from.default !== to.default))) {
+			// The old default may not cast to the new type, even when both are written alike
+			// ('active' as text and as an enum label), so it goes before the type changes.
+			if (from.default !== null && (to.default === null || typeChanged)) {
 				out.push(alter(to.table, `ALTER COLUMN ${name} DROP DEFAULT`))
 			}
-			if (typeChanged) out.push(alter(to.table, `ALTER COLUMN ${name} SET DATA TYPE ${to.type} USING ${name}::${to.type}`))
+			// An identity column takes no default and cannot be nullable.
+			if (from.identity !== null && to.identity === null) out.push(alter(to.table, `ALTER COLUMN ${name} DROP IDENTITY IF EXISTS`))
+			if (typeChanged) {
+				// A cast to varchar(n) or char(n) cuts longer text off. Without USING, Postgres refuses the change instead.
+				const using = LENGTH_LIMITED.test(to.type) ? "" : ` USING ${name}::${to.type}`
+				out.push(alter(to.table, `ALTER COLUMN ${name} SET DATA TYPE ${to.type}${using}`))
+			}
 			if (to.default !== null && (from.default !== to.default || typeChanged)) {
 				out.push(alter(to.table, `ALTER COLUMN ${name} SET DEFAULT ${to.default}`))
 			}
 			if (from.notNull !== to.notNull) out.push(alter(to.table, `ALTER COLUMN ${name} ${to.notNull ? "SET" : "DROP"} NOT NULL`))
-			if (from.identity !== to.identity) {
+			if (to.identity !== null && from.identity !== to.identity) {
 				out.push(
 					from.identity === null
-						? alter(to.table, `ALTER COLUMN ${name} ADD GENERATED ${to.identity!.toUpperCase()} AS IDENTITY`)
-						: to.identity === null
-							? alter(to.table, `ALTER COLUMN ${name} DROP IDENTITY IF EXISTS`)
-							: alter(to.table, `ALTER COLUMN ${name} SET GENERATED ${to.identity.toUpperCase()}`),
+						? alter(to.table, `ALTER COLUMN ${name} ADD GENERATED ${to.identity.toUpperCase()} AS IDENTITY`)
+						: alter(to.table, `ALTER COLUMN ${name} SET GENERATED ${to.identity.toUpperCase()}`),
 				)
 			}
 			return out

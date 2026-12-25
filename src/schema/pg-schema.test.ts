@@ -203,10 +203,10 @@ describe("diffPgSchemas", () => {
 			"drop_column",
 			"drop_column",
 			"add_column",
-			"alter_column",
-			"alter_column",
-			"alter_column",
 			"set_primary_key",
+			"alter_column",
+			"alter_column",
+			"alter_column",
 			"create_index",
 		])
 		expect(ops.flatMap((op) => S.renderPgOp(op))).toEqual([
@@ -215,11 +215,11 @@ describe("diffPgSchemas", () => {
 			'ALTER TABLE "dashboards" DROP COLUMN IF EXISTS "tags"',
 			'ALTER TABLE "dashboards" DROP COLUMN IF EXISTS "layout"',
 			'ALTER TABLE "dashboards" ADD COLUMN IF NOT EXISTS "owner" text',
+			'ALTER TABLE "dashboards" DROP CONSTRAINT IF EXISTS "dashboards_org_id_id_pk"',
+			'ALTER TABLE "dashboards" ADD CONSTRAINT "dashboards_pkey" PRIMARY KEY ("org_id", "id")',
 			`ALTER TABLE "dashboards" ALTER COLUMN "name" SET DEFAULT 'New dashboard'`,
 			'ALTER TABLE "dashboards" ALTER COLUMN "widgets" SET DATA TYPE bigint USING "widgets"::bigint',
 			'ALTER TABLE "dashboards" ALTER COLUMN "archived" DROP DEFAULT',
-			'ALTER TABLE "dashboards" DROP CONSTRAINT IF EXISTS "dashboards_org_id_id_pk"',
-			'ALTER TABLE "dashboards" ADD CONSTRAINT "dashboards_pkey" PRIMARY KEY ("org_id", "id")',
 			'CREATE INDEX IF NOT EXISTS "dashboards_org_idx" ON "dashboards" USING btree ("org_id", "owner")',
 		])
 		expect(ops.map(S.labelOfPg)).toContain("rewrite")
