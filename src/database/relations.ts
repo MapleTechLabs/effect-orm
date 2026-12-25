@@ -21,7 +21,7 @@ import { fail } from "../ch/failure"
 import { known, raw } from "../sql/sql-fragment"
 import { Database, TransactionOpen, type DatabaseApi } from "./database"
 import type { DatabaseError } from "./errors"
-import { chunks, keyBatches, keyIn } from "./key-list"
+import { chunks, keyBatches, keyIn, matchRows } from "./key-list"
 
 type AnyTable = Table<string, any, any, any>
 
@@ -471,27 +471,23 @@ const attach = (
 		const db = yield* Database
 		const parent = tables[key]!
 		const open = yield* Effect.serviceOption(TransactionOpen)
-		const loaded: Record<string, Map<unknown, Array<Row>>> = {}
+		const loaded: Record<string, (key: unknown) => Array<Row>> = {}
 		const load = Effect.fnUntraced(function* (name: string, spec: true | Level | undefined) {
 			const relation = yield* relationOf(relations, key, name)
 			const target = tables[relation.target]!
 			const nested: Level = spec === true ? {} : (spec as Level)
 			const keys = distinct(rows.map((row) => row[relation.from]))
-			let children: ReadonlyArray<Row> = []
-			if (keys.length > 0) {
-				const decoded = yield* runBatched<Row>(db, keys, (batch) =>
+			if (keys.length === 0) {
+				loaded[name] = () => []
+				return
+			}
+			const read = (keys: ReadonlyArray<unknown>) =>
+				runBatched<Row>(db, keys, (batch) =>
 					levelQuery(tables, relations, relation.target, nested, keyMatch(parent, target, relation, rows, batch), crossTenant),
 				)
-				children = yield* attach(tables, relations, relation.target, decoded, nested, crossTenant)
-			}
-			const byKey = new Map<unknown, Array<Row>>()
-			for (const child of children) {
-				const value = child[relation.to]
-				const group = byKey.get(value)
-				if (group === undefined) byKey.set(value, [child])
-				else group.push(child)
-			}
-			loaded[name] = byKey
+			const matched = yield* matchRows(keys, yield* read(keys), (row) => row[relation.to], (key) => read([key]))
+			const children = yield* attach(tables, relations, relation.target, matched.rows, nested, crossTenant)
+			loaded[name] = (key) => matched.indexesOf(key).map((index) => children[index]!)
 		})
 		const counts: Record<string, Map<unknown, number>> = {}
 		const count = Effect.fnUntraced(function* (name: string, spec: true | { readonly where?: LevelWhere } | undefined) {
@@ -503,7 +499,7 @@ const attach = (
 			if (keys.length > 0) {
 				// `SELECT <to>, count(*) … WHERE <to> IN (<keys>) GROUP BY <to>`: the
 				// same key match and tenant pin as a loaded level.
-				const grouped = yield* runBatched<{ key: unknown; n: number }>(db, keys, (batch) => {
+				const read = (keys: ReadonlyArray<unknown>) => runBatched<{ key: unknown; n: number }>(db, keys, (batch) => {
 					const match = keyMatch(parent, target, relation, rows, batch)
 					const query: CHQuery<any, any, any, any> = from(target as Table<string, ColumnDefs>)
 						.select(($: any) => ({ key: $[relation.to], n: countAll() }))
@@ -511,7 +507,8 @@ const attach = (
 						.groupBy("key" as never)
 					return crossTenant ? query.crossTenant() : query
 				})
-				for (const row of grouped) byKey.set(row.key, row.n)
+				const matched = yield* matchRows(keys, yield* read(keys), (row) => row.key, (key) => read([key]))
+				for (const key of keys) byKey.set(key, matched.indexesOf(key).reduce((n, index) => n + matched.rows[index]!.n, 0))
 			}
 			counts[name] = byKey
 		})
@@ -523,7 +520,7 @@ const attach = (
 			const out: Row = { ...row }
 			for (const [name] of names) {
 				const relation = relations[key]![name]!
-				const group = loaded[name]!.get(row[relation.from]) ?? []
+				const group = loaded[name]!(row[relation.from])
 				out[name] = relation.kind === "many" ? group : (group[0] ?? null)
 			}
 			if (counted.length > 0) {

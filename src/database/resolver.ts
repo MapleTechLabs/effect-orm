@@ -19,7 +19,7 @@ import type { ParamsSatisfied } from "../ch/expr"
 import type { CHQuery, NeedsSelect } from "../ch/query"
 import type { ColumnDefs } from "../ch/types"
 import { clientOf, Database, TransactionOpen } from "./database"
-import { chunks, keyBatches, keyIn } from "./key-list"
+import { chunks, keyBatches, keyIn, matchRows } from "./key-list"
 import type { DatabaseError } from "./errors"
 
 /** The errors of one batched lookup, besides `NoSuchElementError` for `findById`. */
@@ -145,15 +145,14 @@ const resolverFor = (query: CHQuery<any, any, any, any, any>, key: string) => {
 					const sent = yield* db.run(queryFor(batch) as never, params as never)
 					for (const row of sent as ReadonlyArray<Record<string, unknown>>) rows.push(row)
 				}
-				const byKey = MutableHashMap.empty<unknown, Array<Record<string, unknown>>>()
-				for (const row of rows) {
-					const group = MutableHashMap.get(byKey, row[key])
-					if (group._tag === "Some") group.value.push(row)
-					else MutableHashMap.set(byKey, row[key], [row])
-				}
+				const matched = yield* matchRows(
+					values,
+					rows,
+					(row) => row[key],
+					(value) => db.run(queryFor([value]) as never, params as never) as Effect.Effect<ReadonlyArray<Record<string, unknown>>, LookupError>,
+				)
 				for (const entry of entries) {
-					const group = MutableHashMap.get(byKey, entry.request.key)
-					entry.completeUnsafe(Exit.succeed(group._tag === "Some" ? group.value : []))
+					entry.completeUnsafe(Exit.succeed(matched.indexesOf(entry.request.key).map((index) => matched.rows[index]!)))
 				}
 			}).pipe(Effect.provideContext(entries[0].context)),
 	})
