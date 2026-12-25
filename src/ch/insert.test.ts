@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { DateTime, Effect, Exit } from "effect"
+import { DateTime, Effect, Exit, Schema } from "effect"
 import * as CH from "./index"
 import * as PG from "../postgres"
 import * as CHD from "../clickhouse"
@@ -448,6 +448,26 @@ describe("insertInto", () => {
 			expect(() => PG.compileUnsafe(CH.insertInto(Wide).values(rows))).toThrow(/65536 values, over the 65535/)
 			expect(PG.compileUnsafe(CH.insertInto(Wide).values(rows.slice(1))).parameters).toHaveLength(65535)
 		})
+	})
+
+	it("writes each ClickHouse value as its own literal, whatever the other rows hold", () => {
+		const texts = ["it's", "back\\slash", "a;b", "__PARAM_string_x__", "$$v0", "$&", "é🙂", "", "NULL", "'), ('"]
+		const row = (Note: string, i: number) => ({ OrgId: "o1", Id: i, At: new Date(i * 1000), Attrs: { [Note]: Note }, Note, Tags: [Note, "x"] })
+		const tuple = (sql: string) => sql.slice(sql.indexOf("VALUES ") + "VALUES ".length)
+		const all = CH.compileUnsafe(CH.insertInto(Events).values(texts.map(row)))
+		expect(tuple(all.sql)).toBe(texts.map((text, i) => tuple(CH.compileUnsafe(CH.insertInto(Events).values(row(text, i))).sql)).join(", "))
+		expect(all.sql).toContain("'it\\'s'")
+		expect(all.sql).toContain("'a\\x3Bb'")
+		expect(all.sql).not.toContain("__PARAM_")
+		expect(all.tenantScope).toBe("single-tenant")
+		const mixed = [row("a", 1), { ...row("b", 2), OrgId: "o2" }, row("c", 3)]
+		expect(CH.compileUnsafe(CH.insertInto(Events).values(mixed)).tenantScope).toBe("cross-tenant")
+	})
+
+	it("a value without a ClickHouse literal names its row and column", () => {
+		const Loose = CH.table("loose", { Id: CH.uint64, Any: CH.custom("String", Schema.Unknown) })
+		const rows = [{ Id: 1, Any: "a" }, { Id: 2, Any: () => 1 }]
+		expect(() => CH.compileUnsafe(CH.insertInto(Loose).values(rows))).toThrow(/row 1, column Any: cannot write a function/)
 	})
 
 	it.effect("a column table() marks computed cannot be inserted", () =>

@@ -22,6 +22,7 @@ import { hidden, noteColumn } from "./render-tracker"
 // Order matters: this runs after the backslash escape, or the `\` it introduces
 // would itself be escaped.
 export function escapeClickHouseString(value: string): string {
+	if (!/[\\';]|__PARAM_/.test(value)) return value
 	return value
 		.replace(/\\/g, "\\\\")
 		.replace(/'/g, "\\'")

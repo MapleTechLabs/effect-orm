@@ -35,7 +35,7 @@ import { track, untracked, type RenderTrack } from "../sql/render-tracker"
 import { PARAM_MARKER_PREFIX, PARAM_PLACEHOLDER_PATTERN, param, paramColumnTypeOf, paramSchema, type ParamKind } from "./param"
 import { mergeResultSchemas, schemaOf, withoutNull } from "./define-fn"
 import { notNullFactsOf } from "./facts"
-import { encodeValue, isSensitive } from "./literal"
+import { encodeValue, isSensitive, sqlLiteral, valueEncoder } from "./literal"
 import { checkedLiteral, clickhouseDialect, currentDialect, withDialect, type Dialect } from "./dialect"
 import { Context, Effect, Option, Schema } from "effect"
 import { fiberLocal } from "../sql/fiber-local"
@@ -2236,13 +2236,25 @@ const writeCompiledQuery = (
  */
 const valueCells = (table: Table<string, ColumnDefs>, params: Record<string, unknown>, where: string) => {
 	const values: Record<string, unknown> = { ...params }
+	const dialect = currentDialect()
+	// ClickHouse gets values as SQL text. Written here, a cell skips the
+	// placeholder and the map entry a param needs: most of a large insert's time.
+	const written = dialect.params._tag === "inline" && dialect.literal === sqlLiteral
+	const encoders = new Map<string, ReturnType<typeof valueEncoder>>()
 	let next = 0
 	const cell = (column: string, value: unknown, context: string): string => {
-		if (value === undefined) return currentDialect().clauses.defaultInValues === false
-			? fail(new QueryBuilderDefect({ message: `${where}: ${currentDialect().name} has no per-cell DEFAULT in VALUES; group rows by their present columns` }), "NULL")
+		if (value === undefined) return dialect.clauses.defaultInValues === false
+			? fail(new QueryBuilderDefect({ message: `${where}: ${dialect.name} has no per-cell DEFAULT in VALUES; group rows by their present columns` }), "NULL")
 			: "DEFAULT"
 		if (isExprLike(value)) return compileSqlFragment(value.toFragment())
-		const wire = encodeValue(table.columns[column]!.literalSchema, value, `${where}: ${context}, column ${column}`)
+		let encode = encoders.get(column)
+		if (encode === undefined) encoders.set(column, (encode = valueEncoder(table.columns[column]!.literalSchema)))
+		const place = () => `${where}: ${context}, column ${column}`
+		const wire = encode(value, place)
+		if (written) {
+			// Text and safe integers, most cells, always have a literal; only the rest need the place in a message.
+			return checkedLiteral(dialect, wire, typeof wire === "string" || Number.isSafeInteger(wire) ? "" : place())
+		}
 		let name = `${VALUE_PARAM}${next++}`
 		while (Object.hasOwn(params, name)) name = `${VALUE_PARAM}${next++}`
 		values[name] = wire
@@ -2396,10 +2408,14 @@ function compileInsert(insert: CHInsert<any, any, any, any>, params: Record<stri
 	const tenant = table.tenantColumn
 	const bounds = new Set<string>()
 	let pinned = tenant !== undefined
+	let lastPinned: string | undefined
 	const pin = (value: unknown, sql: string): void => {
 		if (!pinned) return
 		if (value === undefined || value === null || (isExprLike(value) && !("_paramName" in value))) pinned = false
-		else bounds.add(inlineParams(sql, values))
+		else if (sql !== lastPinned) {
+			lastPinned = sql
+			bounds.add(inlineParams(sql, values))
+		}
 	}
 
 	const reads: Array<TenantSource> = []
@@ -2430,9 +2446,10 @@ function compileInsert(insert: CHInsert<any, any, any, any>, params: Record<stri
 				columns = unwritten.size === 0 ? written : Object.keys(table.columns).filter((column) => written.includes(column) || unwritten.has(column))
 				if (tenant !== undefined && !columns.includes(tenant)) pinned = false
 				const tuples = rows.map((row, index) => {
+					const context = `row ${index}`
 					const cells = columns.map((column) => {
 						const value = row[column]
-						const sql = cell(column, value, `row ${index}`)
+						const sql = cell(column, value, context)
 						if (column === tenant) pin(value, sql)
 						return sql
 					})
