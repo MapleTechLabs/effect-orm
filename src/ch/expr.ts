@@ -714,10 +714,14 @@ const textMatch = (fragment: SqlFragment, value: string | Expr<string, any>, mat
 				return `${likeSubject(fragment, value)} ${insensitive ? "ILIKE" : "LIKE"} ${textPattern(value, match, false)}${likeEscape()}`
 			}
 			if (insensitive) return `lower(${compile(fragment)}) LIKE lower(${textPattern(value, match, false)})${likeEscape()}`
-			return likeCase === "collation"
-				? // Only `%` is a wildcard here and every other character is escaped, so a byte-wise LIKE matches characters.
-					`CAST(${compile(fragment)} AS BINARY) LIKE CAST(${textPattern(value, match, false)} AS BINARY)${likeEscape()}`
-				: `${compile(fragment)} GLOB ${textPattern(value, match, true)}`
+			if (likeCase === "ascii-insensitive") return `${compile(fragment)} GLOB ${textPattern(value, match, true)}`
+			// No index serves the CAST. A plain LIKE of the same prefix matches at least the same rows
+			// under any collation, and reads only that range of the column's index.
+			const indexed = match === "startsWith" && fragment._tag === "Ident" && typeof value === "string" && value !== ""
+			const range = indexed ? `${compile(fragment)} LIKE ${textPattern(value, match, false)}${likeEscape()} AND ` : ""
+			// Only `%` is a wildcard here and every other character is escaped, so a byte-wise LIKE matches characters.
+			const bytes = `CAST(${compile(fragment)} AS BINARY) LIKE CAST(${textPattern(value, match, false)} AS BINARY)${likeEscape()}`
+			return indexed ? `(${range}${bytes})` : bytes
 		}),
 	)
 

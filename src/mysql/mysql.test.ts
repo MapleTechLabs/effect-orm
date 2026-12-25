@@ -97,6 +97,15 @@ describe("the MySQL dialect", () => {
 		expect(param).toContain("CONCAT('%', replace(")
 	})
 
+	it("finds a prefix through the column's index, then compares bytes", () => {
+		const where = (value: string) => MySQL.compileUnsafe(MySQL.from(Items).select("id").where(($) => [$.note.startsWith(value)]))
+		const compiled = where("50%")
+		expect(compiled.sql).toContain("(`items`.`note` LIKE ? AND CAST(`items`.`note` AS BINARY) LIKE CAST(? AS BINARY))")
+		expect(compiled.parameters).toEqual(["50\\%%", "50\\%%"])
+		// Every string starts with "": there is no range to read.
+		expect(where("").parameters).toEqual(["%"])
+	})
+
 	it("writes MySQL's and MariaDB's row locks, and refuses the Postgres-only ones", () => {
 		const base = MySQL.from(Items).select("id")
 		expect(MySQL.compileUnsafe(base.forUpdate({ skipLocked: true })).sql).toMatch(/FOR UPDATE SKIP LOCKED$/)

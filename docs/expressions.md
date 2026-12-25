@@ -107,7 +107,9 @@ wildcards. Use them for a search box; use `.like()` only for a pattern you wrote
 - Case-sensitive by default, also on SQLite and D1, whose `LIKE` ignores ASCII case. There the
   helpers write `GLOB` instead (`"Name" GLOB ?` with `? = '*50%*'`), escaping GLOB's `*`, `?` and `[` the same
   way. MySQL compares under the column's collation, which usually ignores case, so the
-  case-sensitive form there is `CAST(… AS BINARY) LIKE CAST(? AS BINARY)`.
+  case-sensitive form there is `CAST(… AS BINARY) LIKE CAST(? AS BINARY)`. No index serves that,
+  so `.startsWith("abc")` on a column also writes a plain `LIKE ?`, which reads the prefix's range
+  of the column's index.
 - `{ insensitive: true }` writes `ILIKE`, or on SQLite and D1 (which have no `ILIKE`) a `LIKE`
   of `lower()` on both sides. Which characters fold is the database's choice. ClickHouse folds
   UTF-8 (`'ÉCOLE' ILIKE 'é%'` is true). Postgres folds by the database's `LC_CTYPE`: a `C` locale

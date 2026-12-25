@@ -2168,6 +2168,7 @@ exports[`core SQL (mariadb) > text-match 1`] = `
   "parameters": [
     "%50\\%%",
     "a\\_%",
+    "a\\_%",
     "%\\\\dir",
     "%[x]%",
     "%o?",
@@ -2178,7 +2179,7 @@ SELECT 1 AS \`Id\`, CAST('50% off' AS CHAR) AS \`Body\` UNION ALL SELECT 2 AS \`
 SELECT
           \`texts\`.\`Id\` AS \`id\`
         FROM \`texts\`
-        WHERE (CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY))
+        WHERE (CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR (\`texts\`.\`Body\` LIKE ? AND CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY)) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY))
         ORDER BY \`id\` ASC",
 }
 `;
@@ -2966,6 +2967,7 @@ exports[`core SQL (mysql) > text-match 1`] = `
   "parameters": [
     "%50\\%%",
     "a\\_%",
+    "a\\_%",
     "%\\\\dir",
     "%[x]%",
     "%o?",
@@ -2976,7 +2978,7 @@ SELECT 1 AS \`Id\`, CAST('50% off' AS CHAR) AS \`Body\` UNION ALL SELECT 2 AS \`
 SELECT
           \`texts\`.\`Id\` AS \`id\`
         FROM \`texts\`
-        WHERE (CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY))
+        WHERE (CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR (\`texts\`.\`Body\` LIKE ? AND CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY)) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY) OR CAST(\`texts\`.\`Body\` AS BINARY) LIKE CAST(? AS BINARY))
         ORDER BY \`id\` ASC",
 }
 `;
