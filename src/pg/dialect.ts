@@ -116,6 +116,7 @@ export const postgresDialect: Dialect<"postgres"> = {
 		derivedTableAlias: true,
 		groupByAlias: false,
 		parenthesizeUnionBranches: true,
+		distinctSetOperations: true,
 		returning: true,
 		onConflict: true,
 		updateFrom: true,

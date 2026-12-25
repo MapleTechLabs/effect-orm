@@ -58,6 +58,33 @@ MySQL.compileUnionUnsafe(MySQL.unionAll(withLiteral, withDecimal), {}, { dialect
 
 _(Backed by `docs/unions-and-ctes.md > unionAll with an outer ORDER BY`.)_
 
+## `union`, `except`, `intersect`
+
+On Postgres and SQLite, three more operations combine queries of one shape. Each gives a row once:
+
+- `union(a, b, …)`: the rows of any branch. Use `unionAll` when duplicates cannot happen or are
+  wanted, since the database then does not have to look for them.
+- `except(a, b, …)`: the rows of `a` that no other branch has.
+- `intersect(a, b, …)`: the rows that every branch has.
+
+```ts title="set-operations.ts"
+import * as PG from "@maple-dev/effect-orm/postgres"
+
+const Payments = PG.table("payments", { columns: { invoice: PG.text, cents: PG.int8 }, primaryKey: ["invoice"] })
+const Invoices = PG.table("invoices", { columns: { number: PG.text, cents: PG.int8 }, primaryKey: ["number"] })
+
+// The invoices with no payment of the same amount.
+export const unpaid = PG.except(
+	PG.from(Invoices).select(($) => ({ number: $.number, cents: $.cents })),
+	PG.from(Payments).select(($) => ({ number: $.invoice, cents: $.cents })),
+).orderBy(["number", "asc"])
+```
+
+What they return is a `CHUnionQuery`, so ordering, [`fromUnion`](#fromunion) and `compileUnion` work
+as for `unionAll`. NULL equals NULL here, unlike in `=`. The tenant rule is `unionAll`'s too: every
+branch must be bound to the same tenant, also one whose rows are only taken away, since what is
+missing says what that branch holds. The other dialects refuse them with a `QueryBuilderDefect`.
+
 ## `fromUnion`
 
 To aggregate _across_ a union, wrap it as the FROM source:

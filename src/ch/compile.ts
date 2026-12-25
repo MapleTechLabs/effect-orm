@@ -875,7 +875,7 @@ function compileInner<
 				options.selectKeys.some((key) => !Object.hasOwn(selectExprs, key)))
 		) {
 			return fail(new QueryBuilderDefect({
-				message: "unionAll: every branch must select the same column aliases",
+				message: "every branch of a union, except or intersect must select the same column aliases",
 			}), failedQuery<Decoded, Route>())
 		}
 		const selectKeys = options?.selectKeys ?? keys
@@ -1635,10 +1635,14 @@ function compileUnionInner<Output extends Record<string, any>, Params extends Re
 
 	// Compile each sub-query without FORMAT
 	const first = state.queries[0]
-	if (first === undefined) return fail(new QueryBuilderDefect({ message: "unionAll requires at least one query" }),failedQuery<Output, undefined>())
+	const operation = state.operation ?? "UNION ALL"
+	if (first === undefined) return fail(new QueryBuilderDefect({ message: `${operation} requires at least one query` }),failedQuery<Output, undefined>())
+	if (operation !== "UNION ALL" && currentDialect().clauses.distinctSetOperations !== true) {
+		return fail(new QueryBuilderDefect({ message: `${operation} is not written for the ${currentDialect().name} dialect; use unionAll, or exists and notInSubquery` }), failedQuery<Output, undefined>())
+	}
 	const selectKeys = Object.keys(selectExprsOf(first) ?? {})
 	if (state.queries.some((q) => q._state.lock !== undefined)) {
-		return fail(new QueryBuilderDefect({ message: "unionAll: a branch cannot take a row lock; lock in a query over the union instead" }),failedQuery<Output, undefined>())
+		return fail(new QueryBuilderDefect({ message: `${operation}: a branch cannot take a row lock; lock in a query over the result instead` }),failedQuery<Output, undefined>())
 	}
 	const subQueries = state.queries.map((q) =>
 		compileInner(q, params, { skipFormat: true, deferParams, nested: true, selectKeys, enclosingCtes }),
@@ -1652,7 +1656,9 @@ function compileUnionInner<Output extends Record<string, any>, Params extends Re
 	)
 
 	// UNION ALL is a disjunction: one unscoped branch leaks every tenant into the
-	// result regardless of how tightly the others are filtered.
+	// result regardless of how tightly the others are filtered. EXCEPT and
+	// INTERSECT give only rows of the first branch, but which ones says what the
+	// other branches hold, so the same rule applies.
 	const tenantScope: TenantScope =
 		state.crossTenant === true
 			? "cross-tenant"
@@ -1669,7 +1675,7 @@ function compileUnionInner<Output extends Record<string, any>, Params extends Re
 	const parenthesize = currentDialect().clauses.parenthesizeUnionBranches
 	let sql = subQueries.map((q) => currentDialect().clauses.wrapUnionBranches === true
 		? `SELECT * FROM (\n${q.sql}\n) AS ${quoteIdent("__union_branch")}`
-		: parenthesize ? `(\n${q.sql}\n)` : q.sql).join("\nUNION ALL\n")
+		: parenthesize ? `(\n${q.sql}\n)` : q.sql).join(`\n${operation}\n`)
 
 	// Wrap in outer SELECT if ordering/pagination is needed
 	const hasOuter =

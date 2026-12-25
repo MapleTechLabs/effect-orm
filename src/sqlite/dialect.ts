@@ -55,6 +55,7 @@ export const sqliteDialect: Dialect<"sqlite"> = {
 		derivedTableAlias: true,
 		groupByAlias: false,
 		parenthesizeUnionBranches: false,
+		distinctSetOperations: true,
 		wrapUnionBranches: true,
 		limitForOffset: "-1",
 		returning: true,

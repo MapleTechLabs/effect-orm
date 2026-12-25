@@ -37,6 +37,7 @@ export * from "./core"
 export * from "./sqlite/types"
 export * from "./sqlite/functions"
 export * from "./sqlite/table-functions"
+export { except, intersect, union } from "./ch/union"
 export type { TableOptions }
 export {
 	column,

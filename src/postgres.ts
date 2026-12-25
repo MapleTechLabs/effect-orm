@@ -22,6 +22,7 @@ import { Effect } from "effect"
 export * from "./core"
 export * from "./pg/types"
 export * from "./pg/functions"
+export { except, intersect, union } from "./ch/union"
 // Portable: renders the same SQL on both dialects.
 export { nullIf } from "./ch/functions"
 export { postgresDialect }

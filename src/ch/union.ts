@@ -1,6 +1,6 @@
-// UNION ALL Query Builder
+// UNION ALL Query Builder, and the other set operations
 //
-// Combines multiple CHQuery instances with UNION ALL. All sub-queries must
+// Combines multiple CHQuery instances with UNION ALL, UNION, EXCEPT or INTERSECT. All sub-queries must
 // share the same Output type. Supports optional outer ORDER BY / LIMIT /
 // OFFSET wrapping.
 
@@ -9,7 +9,12 @@ import type { CHQuery, CompatibleTypes, OutputOf, RowCount } from "./query"
 
 // Union state (runtime)
 
+/** What joins the branches: `UNION ALL` keeps every row, the others give each row once. */
+export type SetOperation = "UNION ALL" | "UNION" | "EXCEPT" | "INTERSECT"
+
 interface CHUnionState {
+	/** `UNION ALL` when absent. */
+	readonly operation?: SetOperation
 	readonly queries: ReadonlyArray<CHQuery<any, any, any>>
 	readonly outerOrderBySpecs: Array<[string, "asc" | "desc"]>
 	readonly outerLimitValue?: number
@@ -101,7 +106,7 @@ type BranchMisfits<O0, O> = {
  * Branches are matched by alias, not position, so their order may differ.
  */
 export type UnionBranchesFit<Q extends ReadonlyArray<AnyQuery>> = [keyof OutputOf<Q[0]>] extends [never]
-	? { readonly selectRequired: "every unionAll branch needs a select()" }
+	? { readonly selectRequired: "every branch needs a select()" }
 	: [{ [I in keyof Q]: BranchMisfits<OutputOf<Q[0]>, OutputOf<Q[I]>> }[number]] extends [never]
 		? unknown
 		: { readonly unionColumnsDiffer: { [I in keyof Q]: BranchMisfits<OutputOf<Q[0]>, OutputOf<Q[I]>> }[number] }
@@ -125,4 +130,34 @@ export function unionAll<const Q extends readonly [AnyQuery, ...Array<AnyQuery>]
 		queries: queries as ReadonlyArray<AnyQuery>,
 		outerOrderBySpecs: [],
 	})
+}
+
+const setOperation =
+	(operation: SetOperation) =>
+	(queries: ReadonlyArray<AnyQuery>): CHUnionQuery<any, any> =>
+		makeUnionQuery({ operation, queries, outerOrderBySpecs: [] })
+
+const unionOf = setOperation("UNION")
+const exceptOf = setOperation("EXCEPT")
+const intersectOf = setOperation("INTERSECT")
+
+/** `UNION`: the rows of any branch, each once. {@link unionAll} keeps duplicates, and does not have to look for them. */
+export function union<const Q extends readonly [AnyQuery, AnyQuery, ...Array<AnyQuery>]>(
+	...queries: Q & UnionBranchesFit<Q>
+): CHUnionQuery<UnionOutput<Q>, QueryParams<Q[number]>> {
+	return unionOf(queries as ReadonlyArray<AnyQuery>)
+}
+
+/** `EXCEPT`: the rows of the first branch that no other branch has, each once. */
+export function except<const Q extends readonly [AnyQuery, AnyQuery, ...Array<AnyQuery>]>(
+	...queries: Q & UnionBranchesFit<Q>
+): CHUnionQuery<UnionOutput<Q>, QueryParams<Q[number]>> {
+	return exceptOf(queries as ReadonlyArray<AnyQuery>)
+}
+
+/** `INTERSECT`: the rows that every branch has, each once. */
+export function intersect<const Q extends readonly [AnyQuery, AnyQuery, ...Array<AnyQuery>]>(
+	...queries: Q & UnionBranchesFit<Q>
+): CHUnionQuery<UnionOutput<Q>, QueryParams<Q[number]>> {
+	return intersectOf(queries as ReadonlyArray<AnyQuery>)
 }

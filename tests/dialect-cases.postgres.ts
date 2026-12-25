@@ -380,6 +380,30 @@ export const postgresCases: readonly PostgresCase[] = [
 		expected: [{ total: 42 }],
 	},
 	{
+		id: "set-operations",
+		covers: pg("union", "except", "intersect"),
+		build: () => {
+			const below = (id: number) =>
+				orgOrders()
+					.select(($) => ({ id: $.Id }))
+					.where(($) => [$.OrgId.eq(CH.param.string("orgId")), $.Id.lte(id)])
+			const joined = (query: ReturnType<typeof PG.union<readonly [ReturnType<typeof below>, ReturnType<typeof below>]>>, op: string) =>
+				PG.fromUnion(query, op).select(($) => ({ op: PG.lit(op), ids: PG.arrayAgg($.id) }))
+			return PG.compileUnionUnsafe(
+				PG.unionAll(joined(PG.union(below(1), below(2)), "union"), joined(PG.except(below(3), below(1)), "except"), joined(PG.intersect(below(3), below(1)), "intersect")).orderBy([
+					"op",
+					"asc",
+				]),
+				org,
+			)
+		},
+		expected: [
+			{ op: "except", ids: expect.arrayContaining([2, 3]) },
+			{ op: "intersect", ids: [1] },
+			{ op: "union", ids: expect.arrayContaining([1, 2]) },
+		],
+	},
+	{
 		id: "compile-union-entry-points",
 		covers: pg("compileUnion", "compileUnionUnsafe"),
 		build: () => {

@@ -52,6 +52,7 @@ Everything in this section is exported, identically, from `/clickhouse`, `/postg
 | `fromQuery` | `(query, alias) => CHQuery`               |
 | `fromUnion` | `(union, alias) => CHQuery`               |
 | `unionAll`  | `(...queries) => CHUnionQuery`            |
+| `union`, `except`, `intersect` | `(...queries) => CHUnionQuery`; on `/postgres` and `/sqlite` |
 | `update`     | `(table) => CHUpdateStart`, then `CHUpdate`: `.from(source, alias)` (before `set`, once, giving a `CHUpdateFromStart`; Postgres and SQLite, `UpdateFromClause` elsewhere), `.set(record \| fn)`, `.where(fn)` or `.allRows()`, `.orderBy(...)` (`WriteOrderBySpec` tuples or a callback) and `.limit(n)` (MySQL and MariaDB, `WriteLimitClause` elsewhere), `.returning(...)`, `.settings(record)`. See [Updating and deleting](./updates-and-deletes.md) |
 | `deleteFrom` | `(table) => CHDelete`: `.where(fn)` or `.allRows()`, `.orderBy(...)` and `.limit(n)` (MySQL and MariaDB, `WriteLimitClause` elsewhere; see [ORDER BY and LIMIT](./updates-and-deletes.md#order-by-and-limit-mysql)), `.returning(...)`, `.settings(record)` |
 | `tableSchemas` | `(table) => TableSchemas`: the `select`, `insert`, `update`, `json`, `jsonCreate` and `jsonUpdate` row Schemas. See [Row Schemas](./tables-and-types.md#row-schemas) |
