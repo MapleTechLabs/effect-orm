@@ -126,7 +126,7 @@ export const renderOp = (op: MigrationOp, options: RenderOptions = {}): Readonly
 			const name = ident(to.name)
 			const out: Array<string> = []
 			if (from.default !== null && to.default === null) {
-				out.push(renderAlter(to.table, `MODIFY COLUMN ${name} REMOVE DEFAULT`, options))
+				out.push(renderAlter(to.table, `MODIFY COLUMN ${name} REMOVE ${from.default.kind}`, options))
 			}
 			if (from.codec !== null && to.codec === null) {
 				out.push(renderAlter(to.table, `MODIFY COLUMN ${name} REMOVE CODEC`, options))

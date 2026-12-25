@@ -8,6 +8,7 @@
 // it records a problem on `problems` instead of throwing; `entitiesOf` fails
 // with every recorded problem as a typed `SchemaDefinitionError`.
 
+import { Schema } from "effect"
 import { compileCHRaw } from "../ch/compile"
 import { clickhouseDialect, withDialect } from "../ch/dialect"
 import type { Expr } from "../ch/expr"
@@ -426,6 +427,15 @@ function buildTable<const Name extends string, const Columns extends Record<stri
 		inputs.flatMap(([column], position) => (kinds.includes(columnEntities[position]!.default?.kind ?? "") ? [column] : []))
 	const defaults = keysWhere(["DEFAULT"])
 	const computed = keysWhere(["MATERIALIZED", "ALIAS"])
+	// Typed as optional on insert, but with no DEFAULT. A nullable column may be left out anyway: it stores NULL.
+	const undefinedDefaults = inputs.flatMap(([column, input], position) =>
+		isColumnSpec(input) &&
+		columnEntities[position]!.default === null &&
+		(Object.hasOwn(input.options, "default") || Object.hasOwn(input.options, "defaultExpr")) &&
+		!Schema.is(input.type.schema)(null)
+			? [column]
+			: [],
+	)
 	return {
 		_tag: "Table",
 		name,
@@ -433,6 +443,7 @@ function buildTable<const Name extends string, const Columns extends Record<stri
 		...(definition.tenantColumn !== undefined ? { tenantColumn: definition.tenantColumn } : undefined),
 		...(defaults.length > 0 ? { defaults: defaults as unknown as Array<DefaultedColumnsOf<Columns>> } : undefined),
 		...(computed.length > 0 ? { computed: computed as unknown as Array<ComputedColumnsOf<Columns>> } : undefined),
+		...(undefinedDefaults.length > 0 ? { undefinedDefaults } : undefined),
 		ddl: { table, columns: columnEntities, indexes: indexEntities },
 		problems,
 	}

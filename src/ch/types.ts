@@ -13,7 +13,7 @@
 // asked for. Modelling that once here is what stops every consumer from
 // rediscovering it as a `ParseError` in production.
 
-import { DateTime, Schema, SchemaGetter } from "effect"
+import { DateTime, Result, Schema, SchemaGetter } from "effect"
 
 export interface CHType<Tag extends string, A, I = A> {
 	readonly _tag: Tag
@@ -213,6 +213,13 @@ export const CHDateTimeUtc: Schema.Codec<DateTime.Utc, string> = Schema.String.p
 	}),
 )
 
+/**
+ * The same codec under its own identity, for `param.dateTime`: a query can tell
+ * a value that came from the param, which is not in whole seconds, from a
+ * `DateTime` column's.
+ */
+export const CHDateTimeParam: Schema.Codec<DateTime.Utc, string> = CHDateTimeUtc.annotate({ identifier: "DateTimeParam" })
+
 /** A `Date` written as a ClickHouse DateTime literal. */
 const CHDateTimeFromDate: Schema.Codec<Date, string> = Schema.String.pipe(
 	Schema.check(isChDateTime),
@@ -223,7 +230,7 @@ const CHDateTimeFromDate: Schema.Codec<Date, string> = Schema.String.pipe(
 )
 
 /** A literal string already in ClickHouse's DateTime shape, passed through. */
-const CHDateTimeFromString: Schema.Codec<string, string> = Schema.String.pipe(Schema.check(isChDateTime))
+export const CHDateTimeFromString: Schema.Codec<string, string> = Schema.String.pipe(Schema.check(isChDateTime))
 
 /**
  * The same, floored to whole seconds.
@@ -394,6 +401,23 @@ export const map = <K extends CHType<string, string, any>, V extends CHType<stri
 export const array = <E extends CHType<string, any, any>>(e: E): CHArray<E> =>
 	chType("Array", `Array(${e.sql})`, Schema.Array(e.schema), undefined, e) as CHArray<E>
 
+/** Whether a codec reads NULL as a value of its own, as `OptionFromNullOr` reads `None`. */
+const readsNullAsValue = (schema: Schema.Codec<any, any>): boolean =>
+	// A codec that cannot be asked here (it decodes asynchronously) counts as one, and keeps its reads.
+	Result.match(Result.try(() => Schema.decodeUnknownResult(schema)(null)), {
+		onFailure: () => true,
+		onSuccess: (read) => Result.isSuccess(read) && read.success !== null,
+	})
+
+/**
+ * A column's codec, or NULL. `null` comes first: a schema that takes `null`
+ * itself (`jsonb()` over any value) would otherwise encode it as the JSON text
+ * `null`, which is not NULL to `IS NULL`. A codec with its own reading of NULL
+ * comes before it, or that reading would be lost.
+ */
+export const orNull = <A, I>(schema: Schema.Codec<A, I>): Schema.Codec<A | null, I | null> =>
+	readsNullAsValue(schema) ? Schema.NullOr(schema) : Schema.Union([Schema.Null, schema])
+
 const LOW_CARDINALITY = /^LowCardinality\((.+)\)$/s
 
 export const nullable = <T extends CHType<string, any, any>>(t: T): CHNullable<T> =>
@@ -401,8 +425,8 @@ export const nullable = <T extends CHType<string, any, any>>(t: T): CHNullable<T
 		"Nullable",
 		// ClickHouse rejects `Nullable(LowCardinality(T))`; the wrapper goes outside.
 		LOW_CARDINALITY.test(t.sql) ? t.sql.replace(LOW_CARDINALITY, "LowCardinality(Nullable($1))") : `Nullable(${t.sql})`,
-		Schema.NullOr(t.schema),
-		Schema.NullOr(t.literalSchema),
+		orNull(t.schema),
+		orNull(t.literalSchema),
 		t,
 	) as CHNullable<T>
 
