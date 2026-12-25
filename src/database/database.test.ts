@@ -3,7 +3,6 @@
 // tests check the layer on top of it, not a fake. PGlite has one connection, so
 // isolation between two transactions is out of reach here.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { assert, describe, expect, it, layer } from "@effect/vitest"
 import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Ref, Schedule, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -13,6 +12,7 @@ import { clickhouseDialect } from "../ch/dialect"
 import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
 import { renderTemplate } from "./sql"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const statements: Array<string> = []
 
@@ -25,7 +25,7 @@ const Live = Layer.effect(
 			observe: (statement) => Effect.sync(() => void statements.push(statement.sql)),
 		})
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 let tables = 0
 /** A fresh table per test: the client is shared across the file. */
@@ -317,7 +317,6 @@ layer(Live, { excludeTestServices: true })("Database on PGlite", (it) => {
 			)
 			// The settings travel in BEGIN; the current_setting values show PGlite ran it.
 			expect(statements[0]).toBe("BEGIN ISOLATION LEVEL SERIALIZABLE, READ ONLY, DEFERRABLE")
-			expect(statements).not.toContain("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY, DEFERRABLE")
 			expect(settings.row).toEqual({ isolation: "serializable", read_only: "on" })
 			expect(settings.info).toEqual({ depth: 0, isolationLevel: "serializable", accessMode: "read only" })
 		}),

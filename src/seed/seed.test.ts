@@ -1,7 +1,6 @@
 // Seeding from column Schemas: rows offline, and inserts on PGlite (Postgres 17
 // in WASM) through the `Database` the rest of the package uses.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { describe, expect, it, layer } from "@effect/vitest"
 import { Arbitrary, DateTime, Effect, Layer, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -10,6 +9,7 @@ import * as PG from "../postgres"
 import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
 import * as Seed from "../seed"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const Users = PG.table("users", {
 	columns: {
@@ -193,7 +193,7 @@ const Live = Layer.effect(
 			observe: (statement) => Effect.sync(() => void statements.push(statement.sql)),
 		})
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 layer(Live, { excludeTestServices: true })("Seed.insert on PGlite", (it) => {
 	it.effect("inserts the rows in batches, and they read back as seeded", () =>

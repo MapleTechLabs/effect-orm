@@ -4,11 +4,11 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { PgliteClient } from "@effect/sql-pglite"
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { runCli, verifySchema, type KitConfig } from "../kit"
+import { pgliteLayer } from "../__fixtures__/pglite"
 import * as Migrate from "../migrate"
 import { makeSnapshot, ORIGIN_ID } from "../schema"
 
@@ -43,7 +43,7 @@ describe("verifySchema", () => {
 
 	const withDb = <A, E>(body: (config: KitConfig) => Effect.Effect<A, E, SqlClient.SqlClient>) =>
 		Effect.gen(function* () {
-			const context = yield* Layer.build(Migrate.layerSqlClient().pipe(Layer.provideMerge(PgliteClient.layer({}))))
+			const context = yield* Layer.build(Migrate.layerSqlClient().pipe(Layer.provideMerge(pgliteLayer())))
 			// The same database for the test body and for the config's driver.
 			const config: KitConfig = { dialect: "postgres", schema: "./schema.ts", out: "./migrations", driver: Layer.succeedContext(context) }
 			return yield* body(config).pipe(Effect.provideContext(context))
@@ -89,7 +89,7 @@ describe("verifySchema", () => {
 	it.effect("verifySnapshot refuses a SQLite snapshot rather than comparing it as ClickHouse", () =>
 		Effect.gen(function* () {
 			const snapshot = yield* makeSnapshot([], [ORIGIN_ID], "sqlite")
-			const error = yield* Effect.flip(Migrate.verifySnapshot(snapshot).pipe(Effect.provide(Migrate.layerSqlClient()), Effect.provide(PgliteClient.layer({}))))
+			const error = yield* Effect.flip(Migrate.verifySnapshot(snapshot).pipe(Effect.provide(Migrate.layerSqlClient()), Effect.provide(pgliteLayer())))
 			expect(error).toBeInstanceOf(Migrate.MigrateSourceError)
 			expect(error.message).toMatch(/SQLite databases cannot be verified/)
 		}),

@@ -2,7 +2,6 @@
 // (Postgres 17 in WASM). The ClickHouse half is in
 // `tests/repository.clickhouse.test.ts`.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { expect, layer } from "@effect/vitest"
 import { Cause, Effect, Exit, Layer, Option } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -10,6 +9,7 @@ import * as PG from "../postgres"
 import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
 import { QueryBuilderDefect, QueryBuilderError } from "../ch/errors"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 // `requireTenantScope` refuses any statement that is not pinned to one tenant,
 // so every test here also checks that the repository pins each one.
@@ -18,7 +18,7 @@ const Live = Layer.effect(
 	Effect.gen(function* () {
 		return Db.fromSqlClient(yield* SqlClient.SqlClient, { dialect: postgresDialect, requireTenantScope: true })
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 const Tickets = PG.table("tickets", {
 	columns: {

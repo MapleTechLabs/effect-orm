@@ -1,7 +1,6 @@
 // Request batching: `findById` and `findAllBy` turn N concurrent lookups into
 // one `WHERE key IN (...)` statement. Counted on PGlite through `observe`.
 
-import { PgliteClient } from "@effect/sql-pglite"
 import { assert, expect, layer } from "@effect/vitest"
 import { Cause, Effect, Exit, Layer, Result } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -9,6 +8,7 @@ import * as CH from "../ch/index"
 import * as PG from "../postgres"
 import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const statements: Array<string> = []
 
@@ -21,7 +21,7 @@ const DatabaseLive = Layer.effect(
 			observe: (statement) => Effect.sync(() => void statements.push(statement.sql)),
 		})
 	}),
-).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+).pipe(Layer.provideMerge(pgliteLayer()))
 
 const Users = PG.table("users", {
 	columns: { id: PG.int4, org: PG.text, name: PG.text },

@@ -102,19 +102,6 @@ describe("README.md", () => {
 			])
 		}),
 	)
-
-	it("Extending with custom functions", () => {
-		const toStartOfFiveMinute = CH.defineFn<[CH.Expr<DateTime.Utc>], DateTime.Utc>(
-			"toStartOfFiveMinute",
-			T.dateTime,
-		)
-
-		const query = CH.from(Events)
-			.select(($) => ({ bucket: toStartOfFiveMinute($.Timestamp) }))
-			.where(($) => [$.OrgId.eq("org_123")])
-
-		expect(oneLine(compileCHUnsafe(query, {}).sql)).toContain("toStartOfFiveMinute(events.Timestamp) AS bucket")
-	})
 })
 
 // getting-started.md

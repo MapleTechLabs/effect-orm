@@ -1,4 +1,3 @@
-import { PgliteClient } from "@effect/sql-pglite"
 import { assert, describe, expect, it } from "@effect/vitest"
 import { Effect, Exit, Layer } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
@@ -6,6 +5,7 @@ import * as CH from "../ch/index"
 import * as Migrate from "../migrate"
 import * as PG from "../postgres"
 import * as S from "../schema"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const Dashboards = PG.table("dashboards", {
 	columns: {
@@ -61,7 +61,7 @@ const generated = (prev: ReadonlyArray<S.PgSchemaEntity>, next: ReadonlyArray<S.
 		}
 	})
 
-const Live = Migrate.layerSqlClient().pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+const Live = Migrate.layerSqlClient().pipe(Layer.provideMerge(pgliteLayer()))
 
 const tables = Effect.gen(function* () {
 	const sql = yield* SqlClient.SqlClient

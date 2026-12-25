@@ -1,4 +1,3 @@
-import { PgliteClient } from "@effect/sql-pglite"
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Exit, Layer, Schema } from "effect"
 import * as CH from "./index"
@@ -6,6 +5,7 @@ import * as Db from "../database"
 import * as PG from "../postgres"
 import * as S from "../schema"
 import { QueryBuilderError } from "./errors"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const OrgId = Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand("@maple/OrgId"))
 const Cents = Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)).pipe(Schema.brand("Cents"))
@@ -23,7 +23,7 @@ const Accounts = PG.table("accounts", {
 })
 
 const Live = Db.layerSqlClient({ dialect: PG.postgresDialect }).pipe(
-	Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })),
+	Layer.provideMerge(pgliteLayer()),
 )
 
 describe("brand", () => {

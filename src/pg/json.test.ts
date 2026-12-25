@@ -2,15 +2,15 @@
 // the builder and run, so a test passes only if Postgres accepts the SQL and the
 // rows decode through the schema the path reads off the column.
 
-import { PGlite } from "@electric-sql/pglite"
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import type { CompiledQuery } from "../ch/compile"
 import { clickhouseDialect } from "../ch/dialect"
 import { d1Dialect, sqliteDialect } from "../sqlite/dialect"
 import * as PG from "../postgres"
+import { openPglite } from "../__fixtures__/pglite"
 
-const db = new PGlite()
+const db = await openPglite()
 
 const Profile = Schema.Struct({
 	city: Schema.String,

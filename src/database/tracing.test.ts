@@ -1,12 +1,12 @@
 // The client span `Database` opens per statement, checked on PGlite with a
 // tracer that records spans, against the OpenTelemetry database conventions.
-import { PgliteClient } from "@effect/sql-pglite"
 import { assert, describe, expect, it, layer } from "@effect/vitest"
 import { Effect, Exit, Layer, Option, Redacted, Schema, Tracer } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import * as PG from "../postgres"
 import { postgresDialect } from "../pg/dialect"
 import * as Db from "../database"
+import { pgliteLayer } from "../__fixtures__/pglite"
 
 const spans: Array<Tracer.NativeSpan> = []
 const recording = Tracer.make({
@@ -23,7 +23,7 @@ const liveWith = (options: Omit<Db.FromSqlClientOptions, "dialect"> = {}) =>
 		Effect.gen(function* () {
 			return Db.fromSqlClient(yield* SqlClient.SqlClient, { dialect: postgresDialect, ...options })
 		}),
-	).pipe(Layer.provideMerge(PgliteClient.layer({ postgresqlconf: "timezone = 'UTC'" })))
+	).pipe(Layer.provideMerge(pgliteLayer()))
 
 const Live = liveWith({
 	// What a consumer adds to every statement span from `observe`.
