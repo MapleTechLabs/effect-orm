@@ -85,9 +85,8 @@ export const withoutNull = <T>(
 	if (ast?._tag !== "Union") return undefined
 	const halves = halvesOfEither.get(ast)
 	if (halves !== undefined) {
-		const first = withoutNull<T>(halves[0])
-		const second = refusingNull<T>(halves[1])
-		return first === undefined && second.ast === halves[1].ast ? undefined : eitherOf<T>(first ?? halves[0], second)
+		const present = refusingNull<T>(schema!)
+		return present.ast === ast ? undefined : present
 	}
 	const rest = ast.types.filter((type) => type._tag !== "Null")
 	if (rest.length === ast.types.length || rest.length === 0) return undefined

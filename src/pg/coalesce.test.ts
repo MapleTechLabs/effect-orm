@@ -109,6 +109,8 @@ describe("coalesce", () => {
 		const checked = Schema.NullOr(Schema.String).check(Schema.makeFilter((value) => value !== "bad"))
 		expect(["ok", "bad"].map((value) => Result.isSuccess(decode(around(checked), value)))).toEqual([true, false])
 		for (const fallback of [upperOrNull, checked]) expect(Result.isFailure(decode(around(fallback), null))).toBe(true)
+		const untyped = PG.coalesce(PG.coalesce(typed(Schema.NullOr(Schema.Finite)), typed(checked)), PG.untypedExpr<string | number>("x"))
+		expect(["ok", 1, "bad", null].map((value) => Result.isSuccess(decode(untyped, value)))).toEqual([true, true, false, false])
 	})
 
 	it.effect("takes a first argument whose codec decodes asynchronously", () =>
