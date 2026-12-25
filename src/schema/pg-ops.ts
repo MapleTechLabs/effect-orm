@@ -181,6 +181,12 @@ export const renderPgOp = (op: PgMigrationOp): ReadonlyArray<string> => {
 							: alter(to.table, `ALTER COLUMN ${name} SET GENERATED ${to.identity.toUpperCase()}`),
 				)
 			}
+			// The new sequence starts at 1, which the table's rows may already use.
+			if (from.identity === null && to.identity !== null) {
+				out.push(
+					`SELECT setval(pg_get_serial_sequence(${pgString(pgIdent(to.table))}, ${pgString(to.name)}), GREATEST(COALESCE(MAX(${name}), 0), 0) + 1, false) FROM ${pgIdent(to.table)}`,
+				)
+			}
 			return out
 		}
 		case "set_primary_key":
