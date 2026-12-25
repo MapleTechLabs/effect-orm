@@ -92,6 +92,21 @@ describe("coalesce", () => {
 		expect(decode(PG.coalesce(typed(PG.nullable(PG.int4).schema), PG.untypedExpr<unknown>("x")), 1)).toEqual(Result.succeed(1))
 	})
 
+	it("reads an element of either array with the array's element codec", () => {
+		const unnest = PG.defineFn<[PG.Expr<any>], unknown>("unnest", PG.elementOf(0))
+		const times = () => typed(PG.nullable(PG.array(PG.timestamptz)).schema)
+		const none = () => PG.typedValue(PG.array(PG.timestamptz), [])
+		for (const either of [PG.coalesce(times(), none()), PG.coalesce(times(), PG.coalesce(times(), none()))]) {
+			expect(decode(unnest(either), "2026-01-01T00:00:00Z")).toEqual(Result.succeed(DateTime.makeUnsafe("2026-01-01T00:00:00Z")))
+		}
+		// An element only the first argument's array accepts is read as that array's.
+		const mixed = unnest(PG.coalesce(typed(PG.array(PG.timestamptz).schema), typed(PG.array(PG.int4).schema)))
+		expect(decode(mixed, 1)).toEqual(Result.succeed(1))
+		expect(decode(mixed, new Date(0))).toEqual(Result.succeed(DateTime.makeUnsafe(0)))
+		// A fallback that is no array has no element, as before.
+		expect(unnest(PG.coalesce(times(), typed(text))).schema).toBeUndefined()
+	})
+
 	// The fallback's codec used to read every row, so what it reads must not change.
 	const codec = fc
 		.tuple(
