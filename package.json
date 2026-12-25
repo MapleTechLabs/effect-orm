@@ -126,7 +126,7 @@
 	},
 	"scripts": {
 		"build": "tsdown",
-		"typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json --noEmit && tsc -p effect-prop/tsconfig.json --noEmit",
+		"typecheck": "node scripts/fresh-build.mjs && tsc --noEmit && tsc -p tsconfig.tests.json --noEmit && tsc -p effect-prop/tsconfig.json --noEmit",
 		"test": "vitest run && bun run check:docs",
 		"check:docs": "node scripts/check-doc-citations.mjs && node scripts/check-exports-documented.mjs && node scripts/check-doc-examples.mjs",
 		"prepublishOnly": "bun run test:release",
