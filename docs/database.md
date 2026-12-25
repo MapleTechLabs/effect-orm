@@ -630,8 +630,8 @@ statements through a second client without `multiplex`.
 - It works behind PgBouncer in transaction mode (tested on 1.26), with the same gain: 100 calls at
   once took 21 ms instead of 204 ms. Cloudflare Hyperdrive is not tested.
 
-**PgBouncer with `max_prepared_statements = 0`** needs `prepare: false` on the client, with or
-without `multiplex`. Otherwise transactions fail with `prepared statement "effect_…" does not
+**PgBouncer in transaction mode with `max_prepared_statements = 0`** needs `prepare: false` on the
+client, with or without `multiplex`. Otherwise transactions fail with `prepared statement "effect_…" does not
 exist`. With PgBouncer's prepared statement support on (tested with 200), leave `prepare` alone.
 
 ## ClickHouse
