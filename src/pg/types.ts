@@ -8,15 +8,14 @@
 // form a common driver sends, the way `CHNumber` accepts a quoted 64-bit integer.
 
 import { DateTime, Schema, SchemaGetter } from "effect"
-import { brand, chDateTimeToIso, custom, type CHType, type InferEncoded, type InferTS } from "../ch/types"
+import { brand, chDateTimeToIso, custom, ExactInteger, type CHType, type InferEncoded, type InferTS } from "../ch/types"
 
 /** A Postgres column type. The ClickHouse descriptor under a dialect-neutral name. */
 export type PgType<Tag extends string, A, I = A> = CHType<Tag, A, I>
 
 /** A number as any Postgres driver sends one: a number, a numeric string, or a
  *  `bigint`. Decodes to `number`, so an int8 beyond 2^53 loses precision; declare
- *  `custom("int8", Schema.Union([Schema.BigInt, Schema.BigIntFromString]))`
- *  where that matters. */
+ *  it `int8Exact` where that matters. */
 export const PgNumber: Schema.Codec<number, number | string | bigint> = Schema.Union([
 	Schema.Finite,
 	Schema.FiniteFromString,
@@ -141,6 +140,8 @@ export const int4: PgType<"int4", number, number | string | bigint> = custom("in
 export const int8: PgType<"int8", number, number | string | bigint> = custom("int8", PgNumber)
 export const float4: PgType<"float4", number, number | string | bigint> = custom("float4", PgNumber)
 export const float8: PgType<"float8", number, number | string | bigint> = custom("float8", PgNumber)
+/** An int8 that decodes to `bigint`, exact past 2^53: money in its smallest unit, a counter, an id. */
+export const int8Exact: PgType<"int8", bigint, bigint | string | number> = custom("int8", ExactInteger)
 /** Decodes to `number`; precision beyond a double is lost. */
 export const numeric: PgType<"numeric", number, number | string | bigint> = custom("numeric", PgNumber)
 export const timestamptz: PgType<"timestamptz", DateTime.Utc, Date | string> = custom(

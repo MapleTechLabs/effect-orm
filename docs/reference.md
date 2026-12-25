@@ -576,7 +576,7 @@ the schema migrations run in.
 
 ### Column types
 
-`text`, `uuid`, `bool`, `int2`, `int4`, `int8`, `float4`, `float8`, `numeric`, `timestamptz`,
+`text`, `uuid`, `bool`, `int2`, `int4`, `int8`, `int8Exact` (an int8 read as a `bigint`), `float4`, `float8`, `numeric`, `timestamptz`,
 `timestamptzMillis` (a timestamptz read as epoch milliseconds), `jsonb(schema?)`, `array(type)`, `nullable(type)`, `custom(sql, schema, literalSchema?)`,
 `brand(type, schema)`, and `enumType(name, labels)` above. See [Postgres column types](./postgres.md#column-types).
 

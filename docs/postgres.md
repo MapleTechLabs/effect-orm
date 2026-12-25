@@ -102,6 +102,7 @@ escape, so a select key, alias or CTE name that spells `__PARAM_` fails the comp
 | `text`, `uuid` | `text`, `uuid` | `string` | string |
 | `bool` | `boolean` | `boolean` | boolean |
 | `int2`, `int4`, `int8`, `float4`, `float8`, `numeric` | same | `number` | number, numeric string, `bigint` |
+| `int8Exact` | `int8` | `bigint` | `bigint`, numeric string, a safe whole number |
 | `timestamptz` | `timestamptz` | `DateTime.Utc` | `Date`, or text such as `2026-01-01 00:00:00+00` |
 | `timestamptzMillis` | `timestamptz` | epoch milliseconds (`number`) | the same |
 | `jsonb(schema?)` | `jsonb` | the schema's type (`unknown` by default) | a parsed value |
@@ -112,16 +113,41 @@ escape, so a select key, alias or CTE name that spells `__PARAM_` fails the comp
 | `brand(type, schema)` | the base type | the schema's type | what the base type reads |
 
 `int8` and `numeric` decode to `number`, so values beyond 2^53 or a double's precision lose
-digits. Where exact digits matter, declare
-`PG.custom("int8", Schema.Union([Schema.BigInt, Schema.BigIntFromString]))`: drivers send int8 as a
-`bigint` (PGlite, postgres.js with `types.bigint`) or as a string (node-postgres), and this reads
-both as a `bigint`. A `timestamptz`
+digits. Where every digit matters, such as money in its smallest unit, use `int8Exact`; see
+[Exact whole numbers](#exact-whole-numbers). A `timestamptz`
 compared against a `Date`, a `DateTime.Utc` or a string is written as an ISO-8601 instant,
 which no session time zone can reinterpret; a zoneless string is read as UTC.
 
 Comparisons with a literal-union column take only its members: with `status` typed
 `"open" | "closed"`, `$.status.eq("opne")` is a type error. A param of the primitive
 (`param.string`) still compares, for a value known only at run time.
+
+### Exact whole numbers
+
+`int8Exact` is an `int8` that reads as a `bigint`, and stays one:
+
+```ts title="postgres-exact-integers.ts"
+import * as PG from "@maple-dev/effect-orm/postgres"
+
+const Lines = PG.table("lines", {
+	columns: { id: PG.int4, account: PG.text, debit: PG.int8Exact, credit: PG.int8Exact },
+	primaryKey: ["id"],
+})
+
+// { account: string; balance: bigint | null }
+export const balances = PG.from(Lines)
+	.select(($) => ({ account: $.account, balance: PG.sum($.debit).sub(PG.sum($.credit)) }))
+	.where(($) => [$.debit.lt(9_007_199_254_740_993n)])
+	.groupBy("account")
+```
+
+- `add`, `sub`, `mul`, `sum`, `sumIf`, `min`, `max` and windows over them give a `bigint`.
+- A `bigint` does not mix with a `number`, which may be rounded already: `$.debit.add(1)` is a type
+  error, and `$.debit.add(1n)` is not. `PG.lit(0n)` is a `bigint` literal.
+- `div`, `mod` and `avg` are left out, since a fraction is no `bigint`. Write the rounding you want
+  with [`rawExpr`](./extending.md) and a column type.
+- A number from the driver is read only while it is a safe integer. Past 2^53 it was rounded on the
+  way, so the row fails to decode instead.
 
 ## Enums
 

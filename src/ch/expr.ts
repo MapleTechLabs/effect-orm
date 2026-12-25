@@ -11,7 +11,7 @@ import type { SqlFragment } from "../sql/sql-fragment"
 import { raw, str, ident, compile, as_ as sqlAs, known } from "../sql/sql-fragment"
 import { activeSqlSyntax } from "../sql/sql-syntax"
 import { activeLiteralBinder } from "../sql/literal-binder"
-import { chDateTimeLiteral, CHFloatResult, CHNumber, string as chString, type CHType, type InferEncoded, type InferTS } from "./types"
+import { chDateTimeLiteral, CHFloatResult, CHNumber, ExactInteger, isExactInteger, string as chString, type CHType, type InferEncoded, type InferTS } from "./types"
 import { encodeColumnLiteral, encodeLiteral, isSubnormal, numberText, sqlLiteral } from "./literal"
 import { QueryBuilderDefect, QueryBuilderError } from "./errors"
 import { fail } from "./failure"
@@ -350,14 +350,29 @@ export interface Expr<TSType, P = never> {
 		this: Expr<number | null>,
 		n: R | Expr<R, Q>,
 	): Expr<number | Extract<TSType | R, null>, P | Q>
+	// Exact in, exact out: a `bigint` column is never read back as a rounded
+	// number, so it does not mix with one. `/` and `%` are left out: `/` of two
+	// sums is a fraction, which no `bigint` holds.
+	mul<R extends bigint | null, Q = never>(
+		this: Expr<bigint | null>,
+		n: R | Expr<R, Q>,
+	): Expr<bigint | Extract<TSType | R, null>, P | Q>
 	add<R extends number | null, Q = never>(
 		this: Expr<number | null>,
 		n: R | Expr<R, Q>,
 	): Expr<number | Extract<TSType | R, null>, P | Q>
+	add<R extends bigint | null, Q = never>(
+		this: Expr<bigint | null>,
+		n: R | Expr<R, Q>,
+	): Expr<bigint | Extract<TSType | R, null>, P | Q>
 	sub<R extends number | null, Q = never>(
 		this: Expr<number | null>,
 		n: R | Expr<R, Q>,
 	): Expr<number | Extract<TSType | R, null>, P | Q>
+	sub<R extends bigint | null, Q = never>(
+		this: Expr<bigint | null>,
+		n: R | Expr<R, Q>,
+	): Expr<bigint | Extract<TSType | R, null>, P | Q>
 	mod<R extends number | null, Q = never>(this: Expr<number | null>, n: R | Expr<R, Q>): Expr<Quotient<TSType, R>, P | Q>
 }
 
@@ -779,10 +794,10 @@ const infix = new WeakSet<object>()
 const arith = <Result>(
 	lhs: SqlFragment,
 	op: string,
-	rhs: number | null | Expr<number | null>,
+	rhs: number | bigint | null | Expr<number | bigint | null>,
 	lhsSchema?: Schema.Codec<any, any>,
 ): Expr<Result, any> => {
-	const operand = typeof rhs === "number" || rhs === null || isExprLike(rhs)
+	const operand = typeof rhs === "number" || typeof rhs === "bigint" || rhs === null || isExprLike(rhs)
 	const rhsSchema = isExprLike(rhs) ? rhs.schema : undefined
 	// `x / 1000000` is finite whenever `x` is. A literal below 1 in magnitude
 	// can overflow a large dividend (`1 / 5e-324` is `inf`), so only |d| >= 1
@@ -796,6 +811,8 @@ const arith = <Result>(
 	// `+`, `-`, `*` can overflow a Float64 to `inf`, sent as JSON null: NaN.
 	const overflows = op === "+" || op === "-" || op === "*"
 	const grouped = typeof rhs === "object" && rhs !== null && infix.has(rhs)
+	const exact = typeof rhs === "bigint" || isExactInteger(lhsSchema) || isExactInteger(rhsSchema)
+	const result = exact ? ExactInteger : CHNumber
 	const expr = makeExpr(
 		known(() => {
 			// The operand is often a number from a request; anything else is a failure, not `'x'` or `NULL` in SQL.
@@ -808,7 +825,7 @@ const arith = <Result>(
 			const right = compile(toFragment(rhs))
 			return `${compile(lhs)} ${op} ${grouped ? `(${right})` : right}`
 		}),
-		(nullable ? Schema.NullOr(CHNumber) : overflows ? CHFloatResult : CHNumber) as Schema.Codec<Result, any>,
+		(nullable ? Schema.NullOr(result) : overflows && !exact ? CHFloatResult : result) as Schema.Codec<Result, any>,
 	) as Expr<Result, any>
 	infix.add(expr)
 	return expr
@@ -890,12 +907,10 @@ export function makeExpr<T>(
 		// is a Float64), and `CHNumber` is the one codec that reads every numeric
 		// wire form either backend can send.
 		div: <R extends number | null>(n: R | Expr<R>) => arith<Quotient<T, R>>(fragment, "/", n, schema),
-		mul: <R extends number | null>(n: R | Expr<R>) =>
-			arith<number | Extract<T | R, null>>(fragment, "*", n, schema),
-		add: <R extends number | null>(n: R | Expr<R>) =>
-			arith<number | Extract<T | R, null>>(fragment, "+", n, schema),
-		sub: <R extends number | null>(n: R | Expr<R>) =>
-			arith<number | Extract<T | R, null>>(fragment, "-", n, schema),
+		// A `bigint` operand is the exception: the result is a `bigint` too.
+		mul: (n: Parameters<typeof arith>[2]) => arith<any>(fragment, "*", n, schema),
+		add: (n: Parameters<typeof arith>[2]) => arith<any>(fragment, "+", n, schema),
+		sub: (n: Parameters<typeof arith>[2]) => arith<any>(fragment, "-", n, schema),
 		mod: <R extends number | null>(n: R | Expr<R>) => arith<Quotient<T, R>>(fragment, "%", n, schema),
 	}
 	operands.set(self, operand)
@@ -1080,13 +1095,14 @@ export function makeCond(fragment: SqlFragment): Condition<any, any> {
 
 export function lit(value: string): Expr<string>
 export function lit(value: number): Expr<number>
-export function lit(value: string | number): Expr<string> | Expr<number> {
+export function lit(value: bigint): Expr<bigint>
+export function lit(value: string | number | bigint): Expr<string> | Expr<number> | Expr<bigint> {
 	// A literal knows its own type, so it carries the matching codec. Without one
 	// a single `CH.lit("all")` in a SELECT costs the whole query its row schema,
 	// since derivation is all-or-nothing.
 	if (typeof value === "string") return makeExpr<string>(str(value), chString.schema)
 	if (typeof value === "number") return makeExpr<number>(numberFragment(value), CHNumber as Schema.Codec<number, any>)
-	if (typeof value === "bigint") return makeExpr<number>(raw(String(value)), CHNumber as Schema.Codec<number, any>)
+	if (typeof value === "bigint") return makeExpr<bigint>(raw(String(value)), ExactInteger)
 	// `String(value)` used to be written as SQL, so `lit(obj)` emitted `[object Object]`.
 	return makeExpr<number>(
 		known(() =>

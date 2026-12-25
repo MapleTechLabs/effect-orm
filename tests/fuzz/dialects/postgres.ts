@@ -51,6 +51,7 @@ const literals: ReadonlyArray<LiteralType> = [
 	literal("int2", PG.int2, fc.integer({ min: -(2 ** 15), max: 2 ** 15 - 1 })),
 	literal("int4", PG.int4, int32),
 	literal("int8", PG.int8, fc.maxSafeInteger()),
+	literal("int8Exact", PG.int8Exact, fc.bigInt({ min: -(2n ** 63n), max: 2n ** 63n - 1n }), { wire: String }),
 	// Postgres prints float4's shortest round-trippable decimal, which a JS driver
 	// parses as float64. Compare in float32 precision, including subnormal/extreme values.
 	literal("float4", PG.float4, fc.float({ noNaN: true, noDefaultInfinity: true }), {

@@ -13,7 +13,7 @@
 // asked for. Modelling that once here is what stops every consumer from
 // rediscovering it as a `ParseError` in production.
 
-import { DateTime, Schema, SchemaGetter } from "effect"
+import { DateTime, Schema, SchemaAST, SchemaGetter } from "effect"
 
 export interface CHType<Tag extends string, A, I = A> {
 	readonly _tag: Tag
@@ -78,6 +78,29 @@ export const CHNumber: Schema.Codec<number, number | string> = Schema.Union([
 	Schema.Finite,
 	Schema.FiniteFromString,
 ])
+
+/**
+ * A whole number of any size, exact: a `bigint` whatever the driver sends. A
+ * number is read only while it is a safe integer, since past 2^53 it was
+ * rounded before it got here.
+ */
+export const ExactInteger: Schema.Codec<bigint, bigint | string | number> = Schema.Union([
+	Schema.BigInt,
+	Schema.BigIntFromString,
+	Schema.Int.pipe(
+		Schema.decodeTo(Schema.BigInt, {
+			decode: SchemaGetter.transform((value: number) => globalThis.BigInt(value)),
+			encode: SchemaGetter.transform((value: bigint) => Number(value)),
+		}),
+	),
+])
+
+const givesBigint = (ast: SchemaAST.AST): boolean =>
+	SchemaAST.isBigInt(ast) || (SchemaAST.isUnion(ast) && ast.types.some(givesBigint))
+
+/** Whether a codec decodes to a `bigint`, with any brand, check or `null` on it. */
+export const isExactInteger = (schema: Schema.Codec<any, any> | undefined): boolean =>
+	schema !== undefined && givesBigint(SchemaAST.toType(schema.ast))
 
 /**
  * A Float64 result that can overflow (`sum`, `+`, `toFloat64OrZero('1e400')`).

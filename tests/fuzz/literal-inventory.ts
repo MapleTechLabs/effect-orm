@@ -10,7 +10,7 @@ export const literalCoverage = {
 		precision: "DateTime64(0)", brand: "brand(String)", custom: "custom(Int32)",
 	},
 	postgres: {
-		text: "text", uuid: "uuid", bool: "boolean", int2: "int2", int4: "int4", int8: "int8",
+		text: "text", uuid: "uuid", bool: "boolean", int2: "int2", int4: "int4", int8: "int8", int8Exact: "int8Exact",
 		float4: "float4", float8: "float8", numeric: "numeric", timestamptz: "timestamptz", timestamptzMillis: "timestamptzMillis",
 		jsonb: "jsonb", array: "text[]", nullable: "nullable(text)", brand: "brand(text)", custom: "custom(int4)",
 	},

@@ -14,7 +14,7 @@ import { schemaOf, withoutNull } from "../ch/define-fn"
 import { compile, known, str } from "../sql/sql-fragment"
 import { encodeLiteral } from "../ch/literal"
 import { jsonPathSchema, type JsonContained, type JsonKey, type JsonPath, type JsonPathValue } from "../ch/json-path"
-import type { CHType } from "../ch/types"
+import { ExactInteger, isExactInteger, type CHType } from "../ch/types"
 import { builtins, type PostgresOnly } from "../ch/functions/builtin"
 import { sqlWindowFunctions } from "../ch/functions/sql-window"
 import * as T from "./types"
@@ -25,6 +25,7 @@ const aggregate = builtins("postgres", "aggregate")
 const scalar = builtins("postgres", "scalar")
 
 const nullableNumber = Schema.NullOr(T.PgNumber) as Schema.Codec<number | null, unknown>
+const nullableExact = Schema.NullOr(ExactInteger)
 const int8 = T.int8.schema as Schema.Codec<number, unknown>
 
 // Aggregates
@@ -40,17 +41,24 @@ export const countDistinct = <Q = never>(expr: Expr<unknown, Q>): Expr<number, Q
 export const countIf = <Q = never>(condition: Condition<Q>): Expr<number, Q | PostgresOnly> =>
 	makeExpr(aggregate.lazy(() => `count(*) FILTER (WHERE ${sql(condition)})`), int8)
 
+/** A sum decodes as what it adds up: `bigint` in, `bigint` out. */
+const sumOf = (expr: Expr<any, any>): Schema.Codec<any, unknown> => (isExactInteger(expr.schema) ? nullableExact : nullableNumber)
+
 /** `sum(expr)`. NULL over no rows, and a string for int8/numeric inputs on the
- *  wire, which the result codec reads as a number. */
-export const sum = <Q = never>(expr: Expr<number | null, Q>): Expr<number | null, Q | PostgresOnly> =>
-	makeExpr(aggregate.lazy(() => `sum(${sql(expr)})`), nullableNumber)
+ *  wire, which the result codec reads as a number, or as a `bigint` for an
+ *  `int8Exact`. */
+export function sum<Q = never>(expr: Expr<number | null, Q>): Expr<number | null, Q | PostgresOnly>
+export function sum<Q = never>(expr: Expr<bigint | null, Q>): Expr<bigint | null, Q | PostgresOnly>
+export function sum(expr: Expr<any, any>): Expr<any, any> {
+	return makeExpr(aggregate.lazy(() => `sum(${sql(expr)})`), sumOf(expr))
+}
 
 /** `sum(expr) FILTER (WHERE condition)`: ClickHouse's `sumIf`. */
-export const sumIf = <Q1 = never, Q2 = never>(
-	expr: Expr<number | null, Q1>,
-	condition: Condition<Q2>,
-): Expr<number | null, Q1 | Q2 | PostgresOnly> =>
-	makeExpr(aggregate.lazy(() => `sum(${sql(expr)}) FILTER (WHERE ${sql(condition)})`), nullableNumber)
+export function sumIf<Q1 = never, Q2 = never>(expr: Expr<number | null, Q1>, condition: Condition<Q2>): Expr<number | null, Q1 | Q2 | PostgresOnly>
+export function sumIf<Q1 = never, Q2 = never>(expr: Expr<bigint | null, Q1>, condition: Condition<Q2>): Expr<bigint | null, Q1 | Q2 | PostgresOnly>
+export function sumIf(expr: Expr<any, any>, condition: Condition<any>): Expr<any, any> {
+	return makeExpr(aggregate.lazy(() => `sum(${sql(expr)}) FILTER (WHERE ${sql(condition)})`), sumOf(expr))
+}
 
 /** `avg(expr)`. NULL over no rows. */
 export const avg = <Q = never>(expr: Expr<number | null, Q>): Expr<number | null, Q | PostgresOnly> =>
