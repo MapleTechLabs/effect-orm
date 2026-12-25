@@ -280,6 +280,23 @@ export const pinned: Record<string, ReadonlyArray<unknown>> = {
 			{ table: false, column: 51637149, caseOnly: false },
 			{ text: "", int: 0, bigint: -9007199254740991, double: 0, cents: 0, at: 0 },
 		],
+		// A false alarm: a new UNIQUE over a kept boolean (0, 1, 0 in three rows) and a new column with a
+		// default. Two old rows then hold the same key, so the server is right to refuse it (`rowsFit`).
+		[
+			[{ name: "t1", columns: [{ name: "c2", type: "int", nullable: false, unique: true }, { name: "c3", type: "boolean", nullable: false, unique: false }], primaryKey: [], indexes: [] }],
+			[
+				{
+					name: "t1",
+					columns: [{ name: "c3", type: "boolean", nullable: true, default: { k: "literal" }, unique: false }, { name: "c1", type: "datetime", nullable: true, default: { k: "literal" }, unique: false }],
+					primaryKey: [],
+					indexes: [{ columns: ["c3", "c1"], unique: true }],
+				},
+			],
+			3,
+			[false],
+			{ table: false, column: null, caseOnly: false },
+			{ text: "", int: 0, bigint: 0, double: 0, cents: 0, at: 0 },
+		],
 	],
 
 	// Unions.
