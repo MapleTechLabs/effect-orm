@@ -336,6 +336,23 @@ describe("ClickHouse column changes other parts of the table depend on", () => {
 		])
 	})
 
+	it("drops a computed column before the columns it reads, wherever they are declared", () => {
+		const drops = (columns: Record<string, unknown>) => statements(table(columns), table({})).map((sql) => /DROP COLUMN IF EXISTS (\S+)/.exec(sql)?.[1])
+		const c1 = CH.column(CH.string, { materialized: "upper(raw)" })
+		const c2 = CH.column(CH.string, { materialized: "concat(c1, 'x')" })
+		expect(drops({ c2, c1, raw: CH.string })).toEqual(["c2", "c1", "raw"])
+		expect(drops({ raw: CH.string, c1, c2 })).toEqual(["c2", "c1", "raw"])
+		// A default another default reads, declared after it.
+		expect(drops({ size: CH.column(CH.uint64, { defaultExpr: "n + 1" }), n: CH.column(CH.uint64, { defaultExpr: "1" }) })).toEqual(["size", "n"])
+		// A string, a function and a longer name are not the column.
+		expect(drops({ length: CH.uint64, raw: CH.string, size: CH.column(CH.uint64, { materialized: "length(raw_2) + position('raw', id)" }), raw_2: CH.string })).toEqual([
+			"length",
+			"raw",
+			"size",
+			"raw_2",
+		])
+	})
+
 	it("removes the kind of default the column has", () => {
 		expect(statements(table({ size: CH.column(CH.uint64, { materialized: "length(id)" }) }), table({ size: CH.uint64 }))).toEqual([
 			"ALTER TABLE t MODIFY COLUMN size REMOVE MATERIALIZED",

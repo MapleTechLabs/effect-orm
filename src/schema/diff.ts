@@ -163,10 +163,7 @@ export const diffSchemas = (
 				ops.push({ op: "modify_column", from: old, to: column })
 			}
 		})
-		const dropped = beforeColumns.filter((c) => !afterNames.has(c.name))
-		// A computed column goes before the columns it reads, which are usually declared above it.
-		const computed = dropped.filter((c) => c.default !== null).reverse()
-		for (const column of [...computed, ...dropped.filter((c) => c.default === null)]) {
+		for (const column of dropOrder(beforeColumns.filter((c) => !afterNames.has(c.name)))) {
 			confirm(
 				{ type: "confirm_data_loss", kind: "column", entity: `${after.name}.${column.name}` },
 				{ op: "drop_column", table: after.name, name: column.name },
@@ -205,6 +202,22 @@ export const diffSchemas = (
 		missingHints,
 		unsupported,
 	}
+}
+
+/** Whether a column's expression names another column: as a word of its own, not in a string or as a function. */
+const reads = (column: ColumnEntity, name: string): boolean =>
+	column.default !== null &&
+	new RegExp(`(?<!\\w)${name.replace(/[^\w]/g, "\\$&")}(?!\\w|\\s*\\()`).test(column.default.expr.replace(/'(?:[^'\\]|\\.|'')*'/gs, "''"))
+
+/** Dropped columns, each before the columns its expression reads; ClickHouse refuses the other order. */
+const dropOrder = (dropped: ReadonlyArray<ColumnEntity>): ReadonlyArray<ColumnEntity> => {
+	const left = [...dropped]
+	const out: Array<ColumnEntity> = []
+	while (left.length > 0) {
+		const free = left.findIndex((c) => !left.some((other) => other !== c && reads(other, c.name)))
+		out.push(...left.splice(Math.max(free, 0), 1))
+	}
+	return out
 }
 
 const diffTable = (

@@ -220,6 +220,8 @@ describe("migrate", () => {
 						const before = readings(
 							{
 								expires: CH.dateTime,
+								// Reads `length`, which is declared after it.
+								tag: CH.column(CH.string, { materialized: "concat(toString(length), 'x')" }),
 								raw: CH.string,
 								label: CH.column(CH.string, { defaultExpr: "upper(raw)" }),
 								length: CH.column(CH.uint64, { materialized: "length(raw)" }),
