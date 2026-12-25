@@ -76,7 +76,7 @@ export const fixtureSource = (dialect: string, data: Fixture, table: keyof Fixtu
 	if (dialect === "clickhouse" && data[table].length === 0) {
 		// Constant placeholder columns would be folded: `Id % Id` over `CAST(0 AS UInt32) AS Id WHERE 1 = 0`
 		// divides by zero at plan time. Columns computed from numbers(0) are not constants, and have no rows.
-		const empty = defs.map(([name, type]) => `CAST(${name === "Note" ? "NULL" : name === "Created" ? "toDateTime64(number, 3, 'UTC')" : type === "String" ? "toString(number)" : "number"} AS ${type}) AS "${name}"`)
+		const empty = defs.map(([name, type]) => `CAST(${name === "Created" ? "toDateTime64(number, 3, 'UTC')" : type.includes("String") ? "toString(number)" : "number"} AS ${type}) AS "${name}"`)
 		return `SELECT ${empty.join(", ")} FROM numbers(0)`
 	}
 	if (dialect === "clickhouse" && data[table].length > 0) {
