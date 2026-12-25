@@ -99,6 +99,35 @@ describe("database", () => {
 			expect(sent[1]).toMatch(/^INSERT INTO events \(OrgId, Id, At, Attrs, Note, Tags\)\nVALUES \('o1', DEFAULT, /)
 		})
 
+		// Why `column(type, { default: undefined })` is refused: the server reports nothing.
+		it("stores the type's empty value for a column an insert leaves out, with or without a DEFAULT", async () => {
+			const rows = await Effect.runPromise(
+				withDatabase((db) =>
+					Effect.gen(function* () {
+						yield* db.execute(Db.sql`CREATE TABLE hits (Id UInt32, Status UInt16, Name String, Ok UInt16 DEFAULT 200) ENGINE = MergeTree ORDER BY Id`)
+						// An external table is not checked, so this is the insert a definition with `undefined` used to allow.
+						const Hits = CH.table("hits", {
+							external: true,
+							columns: {
+								Id: CH.uint32,
+								Status: CH.column(CH.uint16, { default: undefined as never }),
+								Name: CH.column(CH.string, { default: undefined as never }),
+								Ok: CH.column(CH.uint16, { default: 200 }),
+							},
+						})
+						yield* db.run(CH.insertInto(Hits).values({ Id: 1 }))
+						yield* db.run(CH.insertInto(Hits).values([{ Id: 2 }, { Id: 3, Status: 404, Name: "c", Ok: 1 }]))
+						return yield* db.run(CH.from(Hits).select("Id", "Status", "Name", "Ok").orderBy(["Id", "asc"]))
+					}),
+				),
+			)
+			expect(rows).toEqual([
+				{ Id: 1, Status: 0, Name: "", Ok: 200 },
+				{ Id: 2, Status: 0, Name: "", Ok: 200 },
+				{ Id: 3, Status: 404, Name: "c", Ok: 1 },
+			])
+		})
+
 		it("runs insert ... select with settings", async () => {
 			const rows = await Effect.runPromise(
 				withDatabase((db) =>

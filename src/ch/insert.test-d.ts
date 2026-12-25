@@ -74,6 +74,36 @@ CH.insertInto(Spans).values({ OrgId: "o", Label: "l", Day: "x" })
 CH.from(Spans).select("OrgId", "Day")
 expectTypeOf(CHD.column(CH.string)).toEqualTypeOf<CHD.ColumnSpec<CH.CHString, never>>()
 
+// An option that decides what an insert may leave out or write must have a value:
+// `undefined` would change the insert's type while writing nothing into the DDL.
+// @ts-expect-error the column would be optional with no DEFAULT
+CHD.column(CH.string, { default: undefined })
+// @ts-expect-error nor may it be possibly undefined
+CHD.column(CH.string, { default: "a" as string | undefined })
+// @ts-expect-error the column would be optional with no DEFAULT
+CHD.column(CH.string, { defaultExpr: undefined })
+// @ts-expect-error the column would not be writable, with nothing computing it
+CHD.column(CH.string, { materialized: undefined })
+// @ts-expect-error the column would not be writable, with nothing computing it
+CHD.column(CH.string, { alias: undefined })
+// The other options change no insert type; NULL is a default a nullable column can have.
+CHD.column(CH.string, { name: undefined, codec: undefined, comment: undefined })
+CHD.column(CH.nullable(CH.string), { default: null })
+// @ts-expect-error the column would be optional with no DEFAULT
+PG.column(PG.text, { default: undefined })
+// @ts-expect-error nor may it be possibly undefined
+PG.column(PG.text, { default: "a" as string | undefined })
+// @ts-expect-error the column would be optional with no DEFAULT
+PG.column(PG.text, { defaultExpr: undefined })
+// @ts-expect-error the column would be optional with no identity
+PG.column(PG.int4, { identity: undefined })
+// @ts-expect-error the column would be optional with no client default
+PG.column(PG.text, { defaultFn: undefined })
+// @ts-expect-error the column would be optional with no client default
+PG.column(PG.text, { onUpdate: undefined })
+PG.column(PG.text, { name: undefined, unique: undefined })
+PG.column(PG.nullable(PG.text), { default: null })
+
 // A table typed without insert metadata reads as "no defaults, nothing computed".
 declare const Loose: CH.Table<"loose", { A: CH.CHString; B: CH.CHNullable<CH.CHString> }>
 expectTypeOf<CH.InsertRowOf<typeof Loose>>().toEqualTypeOf<{

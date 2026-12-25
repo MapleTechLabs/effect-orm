@@ -146,6 +146,23 @@ describe("PG.table", () => {
 		).toMatch(/same, non-zero, length/)
 	})
 
+	it("rejects a default or identity that is undefined, which would make the column optional with no DEFAULT", () => {
+		const bad = PG.table("bad", {
+			columns: {
+				a: PG.column(PG.int4, { default: undefined as never }),
+				b: PG.column(PG.int4, { defaultExpr: undefined as never }),
+				c: PG.column(PG.int4, { identity: undefined as never }),
+				d: PG.column(PG.nullable(PG.int4), { default: null }),
+			},
+		})
+		const error = Effect.runSync(Effect.flip(S.pgEntitiesOf([bad])))
+		expect(error.problems).toEqual([
+			{ object: "bad.a", message: "default is undefined; leave it out, or the column is optional on insert with no DEFAULT" },
+			{ object: "bad.b", message: "defaultExpr is undefined; leave it out, or the column is optional on insert with no DEFAULT" },
+			{ object: "bad.c", message: "identity is undefined; leave it out, or the column is optional on insert with no DEFAULT" },
+		])
+	})
+
 	it("validates a schema as a whole", () => {
 		const Other = PG.table("other", {
 			columns: { a: PG.text },

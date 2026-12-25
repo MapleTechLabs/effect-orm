@@ -113,6 +113,26 @@ describe("defineTable", () => {
 	it("rejects a non-identifier name", () => {
 		expect(problemsOf(CH.table("bad name", { columns: { a: CH.string }, engine: CH.engine.null() }))).toMatch(/plain identifier/)
 	})
+
+	it("rejects an option that is undefined, which would change the insert type and write no DDL", () => {
+		const bad = CH.table("bad", {
+			columns: {
+				a: CH.column(CH.string, { default: undefined as never }),
+				b: CH.column(CH.string, { defaultExpr: undefined as never }),
+				c: CH.column(CH.string, { materialized: undefined as never }),
+				d: CH.column(CH.string, { alias: undefined as never }),
+				e: CH.column(CH.nullable(CH.string), { default: null }),
+			},
+			engine: CH.engine.null(),
+		})
+		const error = Effect.runSync(Effect.flip(S.entitiesOf([bad])))
+		expect(error.problems).toEqual([
+			{ object: "bad.a", message: "default is undefined; leave it out, or the column is optional on insert with no DEFAULT" },
+			{ object: "bad.b", message: "defaultExpr is undefined; leave it out, or the column is optional on insert with no DEFAULT" },
+			{ object: "bad.c", message: "materialized is undefined; leave it out, or no insert may write the column and nothing computes it" },
+			{ object: "bad.d", message: "alias is undefined; leave it out, or no insert may write the column and nothing computes it" },
+		])
+	})
 })
 
 describe("materializedView", () => {
