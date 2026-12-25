@@ -103,6 +103,14 @@ describe("coalesce", () => {
 		expect(["ok", "fallback", "bad", null].map((value) => Result.isSuccess(decode(nested, value)))).toEqual([true, true, false, false])
 	})
 
+	it("keeps the transformation and the check of a nested coalesce's own fallback", () => {
+		const around = (fallback: Schema.Codec<any, any>) => PG.coalesce(PG.coalesce(typed(Schema.NullOr(Schema.Finite)), typed(fallback)), typed(Schema.Literal("fallback")))
+		expect(["a", 1, "fallback"].map((value) => decode(around(upperOrNull), value))).toEqual(["A", 1, "fallback"].map((value) => Result.succeed(value)))
+		const checked = Schema.NullOr(Schema.String).check(Schema.makeFilter((value) => value !== "bad"))
+		expect(["ok", "bad"].map((value) => Result.isSuccess(decode(around(checked), value)))).toEqual([true, false])
+		for (const fallback of [upperOrNull, checked]) expect(Result.isFailure(decode(around(fallback), null))).toBe(true)
+	})
+
 	it.effect("takes a first argument whose codec decodes asynchronously", () =>
 		Effect.gen(function* () {
 			// It takes any value, NULL included, so asking it about NULL starts it.

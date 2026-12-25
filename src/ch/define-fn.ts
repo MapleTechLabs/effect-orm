@@ -85,9 +85,9 @@ export const withoutNull = <T>(
 	if (ast?._tag !== "Union") return undefined
 	const halves = halvesOfEither.get(ast)
 	if (halves !== undefined) {
-		// A second half with an encoding is one that fallbackThenFirst keeps NULL from.
-		const [first, second] = [withoutNull<T>(halves[0]), halves[1].ast.encoding === undefined ? withoutNull<T>(halves[1]) : undefined]
-		return first === undefined && second === undefined ? undefined : eitherOf<T>(first ?? halves[0], second ?? halves[1])
+		const first = withoutNull<T>(halves[0])
+		const second = refusingNull<T>(halves[1])
+		return first === undefined && second.ast === halves[1].ast ? undefined : eitherOf<T>(first ?? halves[0], second)
 	}
 	const rest = ast.types.filter((type) => type._tag !== "Null")
 	if (rest.length === ast.types.length || rest.length === 0) return undefined
@@ -230,16 +230,24 @@ export const fallbackThenFirst = <A>(
 	fallback: Schema.Codec<A, unknown> | undefined,
 ): Schema.Codec<A, unknown> | undefined => {
 	if (first === undefined || fallback === undefined) return fallback
+	const present = refusingNull<A>(first)
+	return present.ast === fallback.ast ? fallback : eitherOf(fallback, present)
+}
+
+/** `schema` without NULL. A codec that transforms or checks its value is kept whole, behind a filter. */
+const refusingNull = <A>(schema: Schema.Codec<A | null, unknown>): Schema.Codec<A, unknown> => {
+	const halves = halvesOfEither.get(schema.ast)
+	if (halves !== undefined) {
+		const [first, second] = [refusingNull<A>(halves[0]), refusingNull<A>(halves[1])]
+		const same = first.ast === halves[0].ast && second.ast === halves[1].ast
+		return same ? (schema as Schema.Codec<A, unknown>) : eitherOf(first, second)
+	}
 	// A codec that transforms NULL itself has no member to take out, and one with a check of its own would lose it.
-	const plain = first.ast.encoding === undefined && first.ast.checks === undefined
-	const present = ((plain ? withoutNull(first) : undefined) ?? first) as Schema.Codec<A, unknown>
-	if (present.ast === fallback.ast) return fallback
+	const plain = schema.ast.encoding === undefined && schema.ast.checks === undefined
+	const present = ((plain ? withoutNull(schema) : undefined) ?? schema) as Schema.Codec<A, unknown>
 	// A codec that decodes asynchronously cannot be asked here, so NULL is kept from it as well.
 	const takesNull = Result.getOrElse(Result.try(() => acceptsSqlNull(present)), () => true)
-	const rest = takesNull
-		? Schema.Unknown.check(Schema.makeFilter((value) => value !== null)).pipe(Schema.decodeTo(present))
-		: present
-	return eitherOf(fallback, rest)
+	return takesNull ? Schema.Unknown.check(Schema.makeFilter((value) => value !== null)).pipe(Schema.decodeTo(present)) : present
 }
 
 /** A union that reads as `first`, then as `second`. */
