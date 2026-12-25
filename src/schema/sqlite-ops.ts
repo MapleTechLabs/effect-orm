@@ -32,6 +32,8 @@ export const SqliteMigrationOp = Schema.Union([
 		columns: Schema.Array(SqliteColumnEntity),
 		uniques: Schema.Array(SqliteUniqueEntity),
 		copy: Schema.Array(Schema.String),
+		/** The table's declared indexes, before or after. Any other index is one the rebuild would lose. */
+		indexes: Schema.Array(Schema.String),
 	}),
 	Schema.Struct({ op: Schema.Literal("create_index"), index: SqliteIndexEntity }),
 	Schema.Struct({ op: Schema.Literal("drop_index"), name: Schema.String }),
@@ -73,15 +75,23 @@ const copied = (column: SqliteColumnEntity | undefined, name: string): string =>
  * the live catalog before the rebuild can drop their parent. NOT NULL still
  * applies with ignore_check_constraints enabled, unlike a CHECK assertion.
  * No IF NOT EXISTS: a name collision must fail without touching that table.
+ *
+ * DROP TABLE also takes the table's triggers, and indexes no definition knows
+ * (a partial one), without an error. Those stop the rebuild the same way.
  */
-const rebuildGuard = (table: string): ReadonlyArray<string> => {
+const rebuildGuard = (table: string, indexes: ReadonlyArray<string>): ReadonlyArray<string> => {
 	const guard = sqliteIdent(`__effect_orm_rebuild_guard_${table}`)
 	const column = sqliteIdent("foreign_key_references_prevent_rebuild")
+	const unknown = sqliteIdent("triggers_or_undeclared_indexes_prevent_rebuild")
+	const text = (value: string) => sqliteDialect.quoteString(value)
+	const undeclared = indexes.length === 0 ? "" : ` AND s.name COLLATE NOCASE NOT IN (${indexes.map(text).join(", ")})`
 	return [
-		`CREATE TABLE ${guard} (${column} integer NOT NULL)`,
+		`CREATE TABLE ${guard} (${column} integer NOT NULL, ${unknown} integer NOT NULL)`,
 		// Every FK declaration contains REFERENCES. Besides saving catalog work,
 		// this avoids inspecting D1's protected, FK-free _cf_METADATA table.
 		`INSERT INTO ${guard} (${column}) SELECT NULL FROM sqlite_schema AS s, pragma_foreign_key_list(s.name) AS fk WHERE s.type = 'table' AND instr(upper(s.sql), 'REFERENCES') > 0 AND fk."table" = ${sqliteDialect.quoteString(table)} COLLATE NOCASE LIMIT 1`,
+		// An index with no SQL belongs to a key or a UNIQUE constraint, which the new table declares.
+		`INSERT INTO ${guard} (${column}, ${unknown}) SELECT 0, NULL FROM sqlite_schema AS s WHERE s.tbl_name = ${text(table)} COLLATE NOCASE AND (s.type = 'trigger' OR (s.type = 'index' AND s.sql IS NOT NULL${undeclared})) LIMIT 1`,
 		`DROP TABLE ${guard}`,
 	]
 }
@@ -108,7 +118,7 @@ export const renderSqliteOp = (op: SqliteMigrationOp): ReadonlyArray<string> => 
 			const temporary = rebuildName(op.table.name)
 			const created = renderSqliteCreateTable({ ...op.table, name: temporary }, op.columns.map((c) => ({ ...c, table: temporary })), op.uniques, { ifNotExists: false })
 			return [
-				...rebuildGuard(op.table.name),
+				...rebuildGuard(op.table.name, op.indexes),
 				"PRAGMA foreign_keys=OFF",
 				created,
 				// With no column in common the rows still carry over, every column taking its default:

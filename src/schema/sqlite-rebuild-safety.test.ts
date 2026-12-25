@@ -3,7 +3,7 @@ import { Effect } from "effect"
 import { Miniflare } from "miniflare"
 import { expect, it } from "vitest"
 import * as SQLite from "../sqlite"
-import { diffSqliteSchemas, renderSqliteOp, sqliteEntitiesOf } from "../schema"
+import { diffSqliteSchemas, renderSqliteOp, renderSqliteSchema, sqliteEntitiesOf } from "../schema"
 
 const rebuild = () => {
 	const before = SQLite.table("Parent", { columns: { id: SQLite.text, value: SQLite.text }, primaryKey: ["id"] })
@@ -36,6 +36,45 @@ it.each(["CASCADE", "SET NULL", "NO ACTION"])("refuses a referenced parent's reb
 		expect(db.prepare("SELECT * FROM Parent").all()).toEqual([{ id: "p", value: "old" }])
 		expect(db.prepare("SELECT * FROM child").all()).toEqual([{ id: "c", parent_id: "p" }])
 		expect(db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all()).toEqual([{ name: "Parent" }, { name: "child" }])
+	} finally {
+		db.close()
+	}
+})
+
+it.each([
+	["a trigger", "CREATE TRIGGER audit AFTER INSERT ON pArEnT BEGIN INSERT INTO log VALUES (new.id); END"],
+	["a partial index", "CREATE UNIQUE INDEX live ON Parent (value) WHERE value <> ''"],
+])("refuses to rebuild a table with %s the definitions do not know, and keeps it", (_, extra) => {
+	const db = new DatabaseSync(":memory:")
+	try {
+		db.exec("CREATE TABLE Parent (id TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE log (id TEXT); INSERT INTO Parent VALUES ('p', 'old')")
+		db.exec(extra)
+		const objects = () => db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name").all()
+		const before = objects()
+		expect(() => inTransaction(db, rebuild())).toThrow(/triggers_or_undeclared_indexes_prevent_rebuild/)
+		expect(objects()).toEqual(before)
+		expect(db.prepare("SELECT * FROM Parent").all()).toEqual([{ id: "p", value: "old" }])
+	} finally {
+		db.close()
+	}
+})
+
+it("rebuilds a table whose indexes are declared, before or after", () => {
+	const table = (value: string, indexes: ReadonlyArray<string>) =>
+		Effect.runSync(
+			sqliteEntitiesOf([
+				SQLite.table("Parent", {
+					columns: { id: SQLite.text, value: SQLite.column(SQLite.text, { default: value }) },
+					primaryKey: ["id"],
+					indexes: indexes.map((name) => SQLite.index(name, ["value"])),
+				}),
+			]),
+		)
+	const db = new DatabaseSync(":memory:")
+	try {
+		for (const sql of renderSqliteSchema(table("a", ["gone", "Kept"]))) db.exec(sql)
+		inTransaction(db, diffSqliteSchemas(table("a", ["gone", "Kept"]), table("b", ["Kept"])).ops.flatMap(renderSqliteOp))
+		expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL").all()).toEqual([{ name: "Kept" }])
 	} finally {
 		db.close()
 	}
