@@ -580,7 +580,9 @@ export const fromSqlClient = <Functions extends string = string>(
 
 	// D1's client sends a list of statements as one atomic request. It is read
 	// off the client, as D1 offers no transaction to run them in otherwise.
-	const nativeBatch = (sql as { readonly batch?: unknown }).batch
+	// Every client has a `batch` from Effect 4.2, but most run the statements
+	// one at a time, so elsewhere it is no substitute for a transaction.
+	const nativeBatch = dialect.functions === "sqlite" ? (sql as { readonly batch?: unknown }).batch : undefined
 	const batch: DatabaseApi["batch"] = (queries, params) => {
 		const list = queries as unknown as ReadonlyArray<Runnable>
 		const prepared = Effect.forEach(list, (runnable) =>
