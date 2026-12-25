@@ -34,7 +34,7 @@ import {
 	type TransactionError,
 } from "./errors"
 import { isSqlTemplate, renderTemplate, type SqlTemplate } from "./sql"
-import { errorCodeOf, firstLine, reasonOf, sqlStateOf, toDatabaseError } from "./sql-error"
+import { errorCodeOf, firstLine, isDeadlock, reasonOf, sqlStateOf, toDatabaseError } from "./sql-error"
 import { traceBatch, traceStatement, traceStream, type StatementObservation, type TraceOptions, type TracedStatement } from "./tracing"
 
 /** SQL and the values bound to its placeholders. A `CompiledQuery` is one. */
@@ -335,13 +335,12 @@ class BodyDefect {
 	constructor(readonly cause: Cause.Cause<unknown>) {}
 }
 
-const CONTENTION_REASONS = new Set(["SerializationError", "DeadlockError"])
 const CONTENTION_STATES = new Set(["40001", "40P01"])
 
 /** A serialization failure or deadlock: safe to replay as a fresh transaction. */
 export const isContention = (error: unknown): boolean =>
 	(error instanceof DatabaseError || error instanceof TransactionCommitFailed) &&
-	(CONTENTION_REASONS.has(error.reason) || (error.sqlState !== undefined && CONTENTION_STATES.has(error.sqlState)))
+	(error.reason === "SerializationError" || isDeadlock(error) || (error.sqlState !== undefined && CONTENTION_STATES.has(error.sqlState)))
 
 const settingsOf = (options: TransactionOptions): TransactionSettings => ({
 	isolationLevel: options.isolationLevel,
@@ -423,7 +422,7 @@ export const fromSqlClient = <Functions extends string = string>(
 			const error = toDatabaseError(statement)(cause)
 			if (state !== undefined) {
 				state.server.failed = true
-				if (dialect.functions === "mysql" && error.reason === "DeadlockError") state.server.rolledBack ??= error
+				if (dialect.functions === "mysql" && isDeadlock(error)) state.server.rolledBack ??= error
 			}
 			return Effect.fail(error)
 		})

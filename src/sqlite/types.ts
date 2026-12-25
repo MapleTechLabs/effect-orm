@@ -1,5 +1,5 @@
 import { Schema, SchemaGetter } from "effect"
-import { brand, custom, type CHType } from "../ch/types"
+import { brand, custom, orNull, type CHType } from "../ch/types"
 import { SqliteTimestamp, SqliteTimestampLiteral } from "./timestamp"
 
 export { sqliteTimestampText, timestampNow } from "./timestamp"
@@ -41,8 +41,8 @@ export const json = <A, I>(schema: Schema.Codec<A, I>) => custom("text", Schema.
 export const nullable = <Tag extends string, A, I>(type: SqliteType<Tag, A, I>): SqliteType<"Nullable", A | null, I | null> => ({
 	_tag: "Nullable",
 	sql: type.sql,
-	schema: Schema.NullOr(type.schema),
-	literalSchema: Schema.NullOr(type.literalSchema),
+	schema: orNull(type.schema),
+	literalSchema: orNull(type.literalSchema),
 	element: type,
 })
 
