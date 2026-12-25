@@ -797,10 +797,7 @@ export const fromSqlClient = <Functions extends string = string>(
 						)
 			const exit = yield* Effect.exit(transaction.pipe(Effect.ensuring(committed(state))))
 			if (Exit.isSuccess(exit)) return exit.value
-			// ROLLBACK TO SAVEPOINT fails too, as the savepoint went with the transaction: the deadlock is the cause.
-			const { rolledBack } = state.server
-			if (depth > 0 && rolledBack !== undefined && !Cause.hasInterrupts(exit.cause)) return yield* rolledBack
-			return yield* restoreCause<E>(exit.cause, bodyExit, depth, begin)
+			return yield* restoreCause<E>(exit.cause, bodyExit, depth, begin, depth > 0 ? state.server.rolledBack : undefined)
 		}).pipe(
 			Effect.withSpan("effect_orm.transaction", {
 				// Semconv defines no transaction attributes, and `db.*` is reserved for it.
@@ -876,13 +873,22 @@ export const writeResultOf = (result: unknown, readKey: boolean, sql: string): E
  * own exit. Body defects were carried through as `BodyDefect`, so any other
  * defect that is a `SqlError` came from transaction control. `begin` is the
  * statement that started the transaction, when it was not the client's BEGIN.
+ * `deadlock` ended the transaction this savepoint was in: ROLLBACK TO SAVEPOINT
+ * then fails too, so the cause is the deadlock, or the body's own defect or
+ * interruption.
  */
 const restoreCause = <E>(
 	cause: Cause.Cause<unknown>,
 	bodyExit: Exit.Exit<unknown, unknown> | undefined,
 	depth: number,
 	begin: string | undefined,
+	deadlock: DatabaseError | undefined,
 ): Effect.Effect<never, E | DatabaseError | TransactionCommitFailed | TransactionRollbackFailed> => {
+	if (deadlock !== undefined && !Cause.hasInterrupts(cause)) {
+		return bodyExit !== undefined && Exit.isFailure(bodyExit) && (Cause.hasDies(bodyExit.cause) || Cause.hasInterrupts(bodyExit.cause))
+			? Effect.failCause(bodyExit.cause as Cause.Cause<E>)
+			: Effect.fail(deadlock)
+	}
 	const failure = Cause.findError(cause)
 	if (failure._tag === "Success" && failure.success instanceof BodyDefect) {
 		return Effect.failCause(failure.success.cause as Cause.Cause<E>)

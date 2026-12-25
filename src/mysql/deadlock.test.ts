@@ -84,5 +84,10 @@ for (const [name, url, dialect] of servers) {
 				expect(await run(lose, { retry: "contention" })).toEqual({ attempts: 2, error: undefined, rows: ["before", "after"] })
 			})
 		}
+
+		it("a defect after it in a nested transaction stays a defect", async () => {
+			const died = run((statement, db) => db.transaction(Effect.andThen(Effect.ignore(statement), Effect.die(new Error("boom")))))
+			await expect(died).rejects.toThrow("boom")
+		})
 	})
 }
