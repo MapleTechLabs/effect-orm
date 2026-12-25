@@ -166,6 +166,7 @@ const diffTable = (
 			uniques: after.uniques,
 			copy: after.columns.filter((c) => old.has(c.name)).map((c) => c.name),
 			indexes,
+			formerUniques: before.uniques.filter((was) => !after.uniques.some((is) => same(was, is))),
 		}
 		confirm([...dropped, ...retyped].map((c) => dropHint(c.name)), rebuild)
 		return
