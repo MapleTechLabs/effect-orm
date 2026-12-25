@@ -213,6 +213,13 @@ export const CHDateTimeUtc: Schema.Codec<DateTime.Utc, string> = Schema.String.p
 	}),
 )
 
+/**
+ * The same codec under its own identity, for `param.dateTime`: a query can tell
+ * a value that came from the param, which is not in whole seconds, from a
+ * `DateTime` column's.
+ */
+export const CHDateTimeParam: Schema.Codec<DateTime.Utc, string> = CHDateTimeUtc.annotate({ identifier: "DateTimeParam" })
+
 /** A `Date` written as a ClickHouse DateTime literal. */
 const CHDateTimeFromDate: Schema.Codec<Date, string> = Schema.String.pipe(
 	Schema.check(isChDateTime),
@@ -223,7 +230,7 @@ const CHDateTimeFromDate: Schema.Codec<Date, string> = Schema.String.pipe(
 )
 
 /** A literal string already in ClickHouse's DateTime shape, passed through. */
-const CHDateTimeFromString: Schema.Codec<string, string> = Schema.String.pipe(Schema.check(isChDateTime))
+export const CHDateTimeFromString: Schema.Codec<string, string> = Schema.String.pipe(Schema.check(isChDateTime))
 
 /**
  * The same, floored to whole seconds.

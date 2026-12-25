@@ -54,6 +54,12 @@ export interface Table<
 	readonly defaults?: ReadonlyArray<Defaulted>
 	/** Columns the database computes, which an insert may not write. */
 	readonly computed?: ReadonlyArray<Computed>
+	/**
+	 * Columns declared with a `default` or `defaultExpr` that is `undefined`, on
+	 * ClickHouse: typed as optional on insert, with no DEFAULT behind them. An
+	 * insert that leaves one out fails; the server would store an empty value.
+	 */
+	readonly undefinedDefaults?: ReadonlyArray<string>
 	/** Columns the client fills with an Effect; see `ClientDefaults`. */
 	readonly clientDefaults?: ClientDefaults
 	/**

@@ -46,6 +46,8 @@ export interface MigrationStep {
 	/** Stable within a migration: `<op>.<statement>` or `<statement>`. */
 	readonly id: string
 	readonly sql: string
+	/** Running it twice leaves what running it once does: a generated statement that is not a backfill. */
+	readonly repeatable?: boolean
 }
 
 const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(MigrationFile))
