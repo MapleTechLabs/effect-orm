@@ -13,7 +13,7 @@
 import { Effect, Option } from "effect"
 import { sha256Hex, type SchemaDialect } from "../schema/entities"
 import type { RenderOptions } from "../schema/render"
-import { errorCodeOf } from "../database/sql-error"
+import { errorCodeOf, innerError } from "../database/sql-error"
 import { MigrationDriver } from "./driver"
 import { MigrateHashMismatch, MigrateLeaseHeld, MigrateSourceError, MigrateStepChanged, MigrateStepFailed, MigrateStepUncertain, type MigrateError, type MigrateSqlError } from "./errors"
 import {
@@ -195,7 +195,7 @@ const knownNotToHaveRun = (error: MigrateSqlError): boolean => {
 		// An aborted fetch: its numeric `code` is the DOM's, not the server's.
 		if (current instanceof DOMException) return false
 		if ("code" in current && NEVER_SENT.has(current.code)) return true
-		current = "reason" in current ? current.reason : "cause" in current ? current.cause : undefined
+		current = innerError(current)
 	}
 	return errorCodeOf(error) !== undefined || /\bCode: \d+|DB::Exception/.test(error.message)
 }

@@ -6,8 +6,8 @@
 import { isSqlError, isSqlErrorReason } from "effect/sql/SqlError"
 import { DatabaseError } from "./errors"
 
-// `SqlError` holds the next error as `reason`; on others, such as `DatabaseError`, that is a text.
-const next = (current: object): unknown =>
+/** The error inside this one. `SqlError` holds it as `reason`; on others, such as `DatabaseError`, that is a text. */
+export const innerError = (current: object): unknown =>
 	"reason" in current && typeof current.reason === "object" && current.reason !== null ? current.reason : "cause" in current ? current.cause : undefined
 
 /** The innermost message, first line only. */
@@ -16,7 +16,7 @@ export const firstLine = (cause: unknown): string => {
 	let message = String(cause)
 	for (let depth = 0; depth < 8 && typeof current === "object" && current !== null; depth++) {
 		if ("message" in current && typeof current.message === "string" && current.message.length > 0) message = current.message
-		const inner = next(current)
+		const inner = innerError(current)
 		if (inner === undefined || inner === current) break
 		current = inner
 	}
@@ -38,7 +38,7 @@ export const sqlStateOf = (cause: unknown): string | undefined => {
 		if ("code" in current && isSqlState(current.code)) return current.code
 		// mysql2 keeps the server's code as `sqlState`, its `code` being a name (`ER_DUP_ENTRY`).
 		if ("sqlState" in current && isSqlState(current.sqlState)) return current.sqlState
-		const inner = next(current)
+		const inner = innerError(current)
 		if (inner === undefined || inner === current) break
 		current = inner
 	}
@@ -61,7 +61,7 @@ export const errorCodeOf = (cause: unknown): number | undefined => {
 			if (typeof code === "number" && Number.isInteger(code)) return code
 			if (typeof code === "string" && /^[0-9]{1,4}$/.test(code)) return Number(code)
 		}
-		const inner = next(current)
+		const inner = innerError(current)
 		if (inner === undefined || inner === current) break
 		current = inner
 	}
@@ -92,7 +92,7 @@ export const mysqlMessageOf = (cause: unknown): string | undefined => {
 	let current: unknown = cause
 	for (let depth = 0; depth < 8 && typeof current === "object" && current !== null; depth++) {
 		if (mysqlErrnoField(current) !== undefined) return (current as { readonly sqlMessage: string }).sqlMessage
-		const inner = next(current)
+		const inner = innerError(current)
 		if (inner === undefined || inner === current) break
 		current = inner
 	}
@@ -109,7 +109,7 @@ export const mysqlErrnoOf = (cause: unknown): number | undefined => {
 	for (let depth = 0; depth < 8 && typeof current === "object" && current !== null; depth++) {
 		const errno = mysqlErrnoField(current)
 		if (errno !== undefined) return errno
-		const inner = next(current)
+		const inner = innerError(current)
 		if (inner === undefined || inner === current) break
 		current = inner
 	}
@@ -136,7 +136,7 @@ export const serverFieldOf = (cause: unknown, field: "constraint" | "table" | "c
 	for (let depth = 0; depth < 8 && typeof current === "object" && current !== null; depth++) {
 		const value: unknown = (current as Record<string, unknown>)[field]
 		if (typeof value === "string" && value.length > 0 && !(isSqlErrorReason(current) && value === "unknown")) return value
-		const inner = next(current)
+		const inner = innerError(current)
 		if (inner === undefined || inner === current) break
 		current = inner
 	}
@@ -171,7 +171,7 @@ export const sqliteConstraintOf = (cause: unknown): SqliteConstraint | undefined
 			const match = /\(extended: SQLITE_CONSTRAINT_(UNIQUE|PRIMARYKEY|FOREIGNKEY|NOTNULL|CHECK)\)/.exec(current.message)
 			if (match !== null) return match[1] as SqliteConstraint
 		}
-		const inner = next(current)
+		const inner = innerError(current)
 		if (inner === undefined || inner === current) break
 		current = inner
 	}

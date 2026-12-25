@@ -24,10 +24,13 @@ const journalOf = (cause: unknown, repeatable?: boolean) => {
 	)
 }
 
+/** As a connection layer of the application's own wraps a driver error, naming its reason in a text. */
+const labelled = (cause: unknown) => Object.assign(new Error("query failed"), { reason: "UnknownError", cause })
+
 describe("the journal of a ClickHouse statement that failed", () => {
 	it.effect("stays `started` when the server never answered, so the statement is not repeated", () =>
 		Effect.gen(function* () {
-			for (const cause of [new Error("Timeout error."), Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), new DOMException("timed out", "TimeoutError")]) {
+			for (const cause of [new Error("Timeout error."), Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), new DOMException("timed out", "TimeoutError"), labelled(new DOMException("timed out", "TimeoutError"))]) {
 				const { states, failed, text } = yield* journalOf(cause)
 				assert.isTrue(failed)
 				assert.deepStrictEqual(states, ["started"])
@@ -42,6 +45,7 @@ describe("the journal of a ClickHouse statement that failed", () => {
 				Object.assign(new Error("Unknown table"), { code: "60" }),
 				new Error("Code: 60. DB::Exception: Unknown table"),
 				Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }),
+				labelled(Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" })),
 			]) {
 				assert.deepStrictEqual((yield* journalOf(cause)).states, ["started", "failed"])
 			}
