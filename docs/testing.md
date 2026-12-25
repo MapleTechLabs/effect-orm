@@ -153,8 +153,9 @@ difference it represents.
 
 ## Version and CI policy
 
-Every push to `main` and every pull request runs the complete release check against
-pinned **26.2.19.43** and **26.8.2.7** servers in `.github/workflows/ci.yml`.
+Every push to `main` and every pull request runs, in `.github/workflows/ci.yml`, the live
+ClickHouse suites against pinned **26.2.19.43** and **26.8.2.7** servers, and once each the
+tests that need no server, the type checks and the package check.
 These are tested compatibility points; older versions are not established by this suite.
 MySQL 8.4 and MariaDB 11.4 run the MySQL suites, and Postgres and SQLite run in process.
 
