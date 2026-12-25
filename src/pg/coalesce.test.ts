@@ -99,6 +99,9 @@ describe("coalesce", () => {
 		for (const either of [PG.coalesce(times(), none()), PG.coalesce(times(), PG.coalesce(times(), none()))]) {
 			expect(decode(unnest(either), "2026-01-01T00:00:00Z")).toEqual(Result.succeed(DateTime.makeUnsafe("2026-01-01T00:00:00Z")))
 		}
+		// Arrays of arrays, level by level.
+		const grid = () => typed(PG.array(PG.array(PG.array(PG.timestamptz))).schema)
+		expect(decode(unnest(unnest(unnest(PG.coalesce(grid(), grid())))), "2026-01-01T00:00:00Z")).toEqual(Result.succeed(DateTime.makeUnsafe("2026-01-01T00:00:00Z")))
 		// An element only the first argument's array accepts is read as that array's.
 		const mixed = unnest(PG.coalesce(typed(PG.array(PG.timestamptz).schema), typed(PG.array(PG.int4).schema)))
 		expect(decode(mixed, 1)).toEqual(Result.succeed(1))

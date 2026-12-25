@@ -16,7 +16,7 @@ import type { CHType } from "./types"
 export const schemaOf = <T>(expr: unknown): Schema.Codec<T, unknown> | undefined =>
 	(expr as { readonly schema?: Schema.Codec<T, unknown> } | null | undefined)?.schema
 
-/** The element schema of each union {@link fallbackThenFirst} made of two arrays. */
+/** The element schema of each union {@link eitherOf} made of two arrays. */
 const elementOfEither = new WeakMap<SchemaAST.AST, Schema.Codec<any, unknown>>()
 
 /**
@@ -225,11 +225,17 @@ export const fallbackThenFirst = <A>(
 	const rest = acceptsSqlNull(present)
 		? Schema.Unknown.check(Schema.makeFilter((value) => value !== null)).pipe(Schema.decodeTo(present))
 		: present
-	const either = Schema.Union([fallback, rest])
-	const element = elementSchema(fallback as unknown as Schema.Codec<ReadonlyArray<unknown>, unknown>)
+	return eitherOf(fallback, rest)
+}
+
+/** A union that reads as `first`, then as `second`, down to the elements of arrays of arrays. */
+const eitherOf = <A>(first: Schema.Codec<A, unknown>, second: Schema.Codec<A, unknown>): Schema.Codec<A, unknown> => {
+	if (first.ast === second.ast) return first
+	const either = Schema.Union([first, second])
+	const element = elementSchema(first as unknown as Schema.Codec<ReadonlyArray<unknown>, unknown>)
 	if (element !== undefined) {
-		const other = elementSchema(rest as unknown as Schema.Codec<ReadonlyArray<unknown>, unknown>)
-		elementOfEither.set(either.ast, other === undefined || other.ast === element.ast ? element : Schema.Union([element, other]))
+		const other = elementSchema(second as unknown as Schema.Codec<ReadonlyArray<unknown>, unknown>)
+		elementOfEither.set(either.ast, other === undefined ? element : eitherOf(element, other))
 	}
 	return either
 }
