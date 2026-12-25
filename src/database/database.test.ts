@@ -486,7 +486,7 @@ layer(Live, { excludeTestServices: true })("Database on PGlite", (it) => {
 				batch: (list: ReadonlyArray<unknown>) => Effect.sync(() => (sent.push(...list), list.map(() => []))),
 			})
 			const clickhouse = Db.fromSqlClient(withBatch, { dialect: clickhouseDialect })
-			const Rows = CH.table("rows", { external: true, columns: { id: CH.string } })
+			const Rows = CH.table("rows", { id: CH.string })
 			const error = yield* Effect.flip(clickhouse.batch([CH.insertInto(Rows).values({ id: "a" }), CH.insertInto(Rows).values({ id: "b" })]))
 			assert(error instanceof Db.TransactionUnsupported)
 			expect(sent).toEqual([])
