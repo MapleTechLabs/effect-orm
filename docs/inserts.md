@@ -432,6 +432,24 @@ Names must be plain identifiers; values (strings, numbers, booleans) are written
 Calling it again replaces them. Only ClickHouse has insert settings; compiling one with
 `settings` for another dialect is a `QueryBuilderDefect`.
 
+**An insert that takes 50 ms or more.** Recent ClickHouse servers have `async_insert` on by
+default (`SELECT value FROM system.settings WHERE name = 'async_insert'`). The server then holds
+each insert back for a moment to group it with others, and the caller waits. That is right for many
+small inserts from many places. For an app that already sends its rows in batches it is only delay,
+and `.settings({ async_insert: 0 })` turns it off for one insert:
+
+| Rows in one insert | Server default | `async_insert: 0` |
+|---|---|---|
+| 1 | 57 ms | 4 ms |
+| 1,000 | 65 ms | 5 ms |
+| 10,000 | 70 ms | 17 ms |
+| 100,000 | 131 ms | 131 ms |
+
+_(Medians of 12 on ClickHouse 26.2, on the same machine as the client.)_ Every such insert writes
+a data part of its own, which the server must merge later. Do not use it for single rows at a high
+rate: a table that collects parts faster than it merges them starts to refuse inserts
+(`Too many parts`).
+
 ## Tenant scope
 
 An insert has a `tenantScope` like a query, worked out the same way. On a table with a
