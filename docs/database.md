@@ -627,7 +627,12 @@ statements through a second client without `multiplex`.
 - An interrupted query is not cancelled on the server: it finishes there, and what is queued
   behind it waits. A timeout frees your fiber, not the connection.
 - One call at a time gets no faster, and it helps little when the database is on the same machine.
-- Connection poolers such as PgBouncer and Hyperdrive are not tested with it.
+- It works behind PgBouncer in transaction mode (tested on 1.26), with the same gain: 100 calls at
+  once took 21 ms instead of 204 ms. Cloudflare Hyperdrive is not tested.
+
+**PgBouncer with `max_prepared_statements = 0`** needs `prepare: false` on the client, with or
+without `multiplex`. Otherwise transactions fail with `prepared statement "effect_…" does not
+exist`. With PgBouncer's prepared statement support on (tested with 200), leave `prepare` alone.
 
 ## ClickHouse
 
