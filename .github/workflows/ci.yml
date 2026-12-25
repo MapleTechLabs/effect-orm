@@ -35,13 +35,13 @@ jobs:
 
     # Everything that needs no server: unit tests, and the suites on PGlite, SQLite and D1.
     tests:
-        name: Tests ${{ matrix.shard }}/3
+        name: Tests ${{ matrix.shard }}/4
         runs-on: ubuntu-latest
         timeout-minutes: 10
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3]
+                shard: [1, 2, 3, 4]
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
               with:
@@ -49,7 +49,7 @@ jobs:
             - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
             - run: bun install --frozen-lockfile
             - run: bun run build
-            - run: bunx vitest run --shard=${{ matrix.shard }}/3
+            - run: bunx vitest run --shard=${{ matrix.shard }}/4
 
     clickhouse:
         name: Builder / ClickHouse ${{ matrix.clickhouse }}
@@ -71,9 +71,9 @@ jobs:
                     - 8123:8123
                 options: >-
                     --health-cmd "clickhouse-client --user maple --password maple --query 'SELECT 1'"
-                    --health-interval 5s
+                    --health-interval 2s
                     --health-timeout 5s
-                    --health-retries 20
+                    --health-retries 50
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
               with:
@@ -107,9 +107,9 @@ jobs:
                     - 3306:3306
                 options: >-
                     --health-cmd "mysqladmin ping -h 127.0.0.1 -umaple -pmaple"
-                    --health-interval 5s
+                    --health-interval 2s
                     --health-timeout 5s
-                    --health-retries 30
+                    --health-retries 75
             mariadb:
                 image: mariadb:11.4
                 env:
@@ -121,9 +121,9 @@ jobs:
                     - 3307:3306
                 options: >-
                     --health-cmd "healthcheck.sh --connect --innodb_initialized"
-                    --health-interval 5s
+                    --health-interval 2s
                     --health-timeout 5s
-                    --health-retries 30
+                    --health-retries 75
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
               with:
