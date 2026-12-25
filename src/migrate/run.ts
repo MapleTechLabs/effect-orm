@@ -197,10 +197,10 @@ const knownNotToHaveRun = (error: MigrateSqlError): boolean => {
 		// An aborted fetch: its numeric `code` is the DOM's, not the server's.
 		if (current instanceof DOMException) return false
 		if ("code" in current && NEVER_SENT.has(current.code)) return true
-		// Behind a text `reason` the error is from a layer of the application's own, where a
-		// number can be a gateway's status (504). ClickHouse's client keeps its code as a string.
+		// With a text `reason` the error is from a layer of the application's own, where a
+		// number, there or further in, can be a gateway's status (504). ClickHouse's client keeps its code as a string.
+		if ("reason" in current && (typeof current.reason !== "object" || current.reason === null)) labelled = true
 		if ("code" in current && !(labelled && typeof current.code === "number") && errorCodeOf({ code: current.code }) !== undefined) answered = true
-		if ("reason" in current && typeof current.reason !== "object") labelled = true
 		current = innerError(current)
 	}
 	return answered || /\bCode: \d+|DB::Exception/.test(error.message)

@@ -30,7 +30,7 @@ const labelled = (cause: unknown) => Object.assign(new Error("query failed"), { 
 describe("the journal of a ClickHouse statement that failed", () => {
 	it.effect("stays `started` when the server never answered, so the statement is not repeated", () =>
 		Effect.gen(function* () {
-			for (const cause of [new Error("Timeout error."), Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), new DOMException("timed out", "TimeoutError"), labelled(new DOMException("timed out", "TimeoutError")), labelled(Object.assign(new Error("Gateway Timeout"), { code: 504 }))]) {
+			for (const cause of [new Error("Timeout error."), Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), new DOMException("timed out", "TimeoutError"), labelled(new DOMException("timed out", "TimeoutError")), labelled(Object.assign(new Error("Gateway Timeout"), { code: 504 })), Object.assign(labelled(new Error("Gateway Timeout")), { code: 504 }), { reason: null, cause: { code: 504 } }]) {
 				const { states, failed, text } = yield* journalOf(cause)
 				assert.isTrue(failed)
 				assert.deepStrictEqual(states, ["started"])
