@@ -138,14 +138,22 @@ export function encodeLiteral<A>(schema: Schema.Codec<A, any>, value: unknown, c
  * driver sends the wire value itself, so there is no literal to write.
  */
 export function encodeValue<A>(schema: Schema.Codec<A, any>, value: unknown, context: string): unknown {
-	const encoded = Schema.encodeUnknownResult(schema)(value)
-	if (Result.isFailure(encoded)) {
-		return fail(new QueryBuilderError({
-			code: "InvalidLiteral",
-			message: `${context}: ${describe(value)} is not a valid value — ${oneLine(encoded.failure)}`,
-		}), null)
+	return valueEncoder(schema)(value, () => context)
+}
+
+/** {@link encodeValue} for many values of one schema. `context` is asked for only by a failure. */
+export const valueEncoder = <A>(schema: Schema.Codec<A, any>): ((value: unknown, context: () => string) => unknown) => {
+	const encode = Schema.encodeUnknownResult(schema)
+	return (value, context) => {
+		const encoded = encode(value)
+		if (Result.isFailure(encoded)) {
+			return fail(new QueryBuilderError({
+				code: "InvalidLiteral",
+				message: `${context()}: ${describe(value)} is not a valid value — ${oneLine(encoded.failure)}`,
+			}), null)
+		}
+		return encoded.success
 	}
-	return encoded.success
 }
 
 /** `encodeLiteral` against a column type, naming the column in any failure. */
