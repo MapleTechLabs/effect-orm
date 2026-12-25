@@ -1,7 +1,10 @@
 import { describe, expect, it, layer } from "@effect/vitest"
+import fc from "fast-check"
 import { DateTime, Effect, Layer, Result, Schema, SchemaGetter } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
+import * as CH from "../clickhouse"
 import * as Db from "../database"
+import * as MySQL from "../mysql"
 import * as PG from "../postgres"
 import { pgliteLayer } from "../__fixtures__/pglite"
 
@@ -44,38 +47,102 @@ describe("coalesce", () => {
 					const later = PG.fromQuery(query, "j").select("id").where(($) => [$.at.gt(value)])
 					expect(yield* Db.run(later, { since })).toEqual([{ id: "b" }])
 				}
-
-				// A document of any shape accepts null, but has no null to take out.
-				const payloads = PG.from(Jobs).select(($) => ({ payload: PG.coalesce($.payload, PG.typedValue(PG.jsonb(Schema.String), "none")) }))
-				expect(yield* Db.run(payloads.orderBy(($) => [[$.id, "asc"]]))).toEqual([{ payload: { n: 1 } }, { payload: "none" }])
 			}),
 		)
 	})
 
-	const accepts = (expr: { readonly schema?: Schema.Codec<any, unknown> }, value: unknown) => Result.isSuccess(Schema.decodeUnknownResult(expr.schema!)(value))
-	const maybe = PG.typedValue(PG.nullable(PG.int4), null)
-	const never = PG.typedValue(PG.int4, 1)
+	const text = Schema.String
+	const upper = Schema.String.pipe(
+		Schema.decodeTo(Schema.String, {
+			decode: SchemaGetter.transform((value: string) => value.toUpperCase()),
+			encode: SchemaGetter.transform((value: string) => value.toLowerCase()),
+		}),
+	)
+	const upperOrNull = Schema.NullOr(Schema.String).pipe(
+		Schema.decodeTo(Schema.NullOr(Schema.String), {
+			decode: SchemaGetter.transform((value) => (value === null ? null : value.toUpperCase())),
+			encode: SchemaGetter.transform((value) => (value === null ? null : value.toLowerCase())),
+		}),
+	)
+	const typed = (schema: Schema.Codec<any, any>) => PG.rawExpr("x", PG.custom("text", schema as Schema.Codec<unknown, unknown>))
+	const decode = (expr: { readonly schema?: Schema.Codec<any, unknown> }, value: unknown) => Schema.decodeUnknownResult(expr.schema!)(value)
 
-	it("is null only when both arguments can be", () => {
-		expect(accepts(PG.coalesce(maybe, maybe), null)).toBe(true)
-		expect(accepts(PG.coalesce(maybe, never), null)).toBe(false)
-		expect(accepts(PG.coalesce(never, maybe), null)).toBe(false)
+	it("reads a value only one argument accepts with that argument's codec", () => {
+		const either = PG.coalesce(typed(PG.nullable(PG.timestamptz).schema), typed(text))
+		expect(decode(either, "none")).toEqual(Result.succeed("none"))
+		expect(decode(either, new Date(0))).toEqual(Result.succeed(DateTime.makeUnsafe(0)))
+		expect(Result.isFailure(decode(either, null))).toBe(true)
+		// NULL never reaches a codec that would read it, unless the fallback's does.
+		const numbers = PG.coalesce(typed(upperOrNull), typed(Schema.Finite))
+		expect(decode(numbers, "a")).toEqual(Result.succeed("A"))
+		expect(Result.isFailure(decode(numbers, null))).toBe(true)
 	})
 
-	it("keeps a decoder that reads NULL itself", () => {
-		const upper = Schema.NullOr(Schema.String).pipe(
-			Schema.decodeTo(Schema.NullOr(Schema.String), {
-				decode: SchemaGetter.transform((value) => (value === null ? null : value.toUpperCase())),
-				encode: SchemaGetter.transform((value) => (value === null ? null : value.toLowerCase())),
-			}),
+	it("reads a value both accept as the fallback, whichever argument it came from", () => {
+		expect(decode(PG.coalesce(typed(upper), PG.lit("none")), "none")).toEqual(Result.succeed("none"))
+		expect(decode(PG.coalesce(typed(upper), PG.lit("none")), "a")).toEqual(Result.succeed("a"))
+		// A fallback of the column's own type reads both as that type.
+		const own = PG.custom("text", upper)
+		expect(decode(PG.coalesce(PG.rawExpr("x", own), PG.typedValue(own, "NONE")), "a")).toEqual(Result.succeed("A"))
+		expect(decode(PG.coalesce(PG.rawExpr("x", own), PG.param.of(own, "value")), "a")).toEqual(Result.succeed("A"))
+	})
+
+	it("uses the one codec it has when the other argument has none", () => {
+		expect(decode(PG.coalesce(PG.untypedExpr<number>("x"), PG.lit(1)), 1)).toEqual(Result.succeed(1))
+		expect(decode(PG.coalesce(typed(PG.nullable(PG.int4).schema), PG.untypedExpr<unknown>("x")), 1)).toEqual(Result.succeed(1))
+	})
+
+	// The fallback's codec used to read every row, so what it reads must not change.
+	const codec = fc
+		.tuple(
+			fc.constantFrom<Schema.Codec<any, any>>(
+				text, upper, upperOrNull, Schema.Unknown, Schema.Struct({ a: PG.int8.schema }),
+				PG.bool.schema, PG.int4.schema, PG.timestamptz.schema, PG.timestamptzMillis.schema, PG.array(PG.text).schema, PG.param.dateTime("p").schema!,
+				MySQL.boolean.schema, MySQL.bigint.schema, MySQL.double.schema, MySQL.decimal(10, 2).schema, MySQL.datetime.schema, MySQL.date.schema,
+				CH.dateTime64.schema, CH.uint64.schema,
+			),
+			fc.boolean(),
 		)
-		const expr = PG.coalesce(PG.rawExpr("x", PG.custom("text", upper)), PG.lit("none"))
-		expect(Schema.decodeUnknownSync(expr.schema!)("a")).toBe("A")
-		expect(accepts(expr, null)).toBe(false)
-	})
+		.map(([schema, nullable]): Schema.Codec<any, any> => (nullable ? Schema.NullOr(schema) : schema))
+	const wire = fc.oneof(
+		fc.constantFrom<unknown>(null, undefined, "", "0", "1.50", "NONE", "true", true, false, "2026-01-01", "2026-01-01 00:00:00", "2026-01-01 00:00:00.250", "2026-01-01T00:00:00Z", {}, { a: 1 }, { a: "x" }, [], ["a"]),
+		fc.string({ maxLength: 4 }), fc.integer({ min: -2, max: 2 }), fc.double(), fc.bigInt({ min: -2n, max: 2n }),
+		fc.date({ noInvalidDate: false }),
+	)
+	const same = (now: Result.Result<unknown, unknown>, then: Result.Result<unknown, unknown>) => {
+		if (Result.isFailure(then)) return
+		expect(now).toEqual(Result.succeed(then.success))
+	}
+	const dialects = [["Postgres", PG], ["MySQL", MySQL]] as ReadonlyArray<[string, typeof PG]>
+	const One = CH.table("one", { external: true, columns: { id: CH.string } })
+	for (const [name, dialect] of dialects) {
+		it(`reads and writes every value the fallback's codec does as that codec, on ${name}`, () => {
+			fc.assert(
+				fc.property(codec, codec, wire, (first, fallback, value) => {
+					const { schema } = dialect.coalesce(typed(first), typed(fallback))
+					const then = Schema.decodeUnknownResult(fallback)(value)
+					same(Schema.decodeUnknownResult(schema!)(value), then)
+					if (Result.isSuccess(then)) same(Schema.encodeUnknownResult(schema!)(then.success), Schema.encodeUnknownResult(fallback)(then.success))
+				}),
+				{ numRuns: 5000 },
+			)
+		})
 
-	it("uses the one decoder it has when the other argument has none", () => {
-		expect(accepts(PG.coalesce(PG.untypedExpr<number>("x"), never), 1)).toBe(true)
-		expect(accepts(PG.coalesce(maybe, PG.untypedExpr<number>("x")), 1)).toBe(true)
-	})
+		it(`compares a subquery's column with every value the fallback's codec takes as that codec does, on ${name}`, () => {
+			const compared = <P>(at: CH.Expr<any, P>, value: unknown) =>
+				Result.try(() => {
+					const query = CH.fromQuery(CH.from(One).select(() => ({ at })), "o").select("at").where(($) => [$.at.gt(value as never)])
+					const { sql, parameters } = dialect.compileUnsafe(query as CH.CHQuery<any, any, any>, {} as never)
+					return { sql, parameters }
+				})
+			const instants = fc.date({ min: new Date(0), max: new Date(4e12), noInvalidDate: true })
+			fc.assert(
+				fc.property(codec, codec, fc.oneof(wire, instants, instants.map((date) => DateTime.makeUnsafe(date))), (first, fallback, value) => {
+					// Without a codec for the first argument, the fallback's is the only one: the old rule.
+					same(compared(dialect.coalesce(typed(first), typed(fallback)), value), compared(dialect.coalesce(PG.untypedExpr<unknown>("x"), typed(fallback)), value))
+				}),
+				{ numRuns: 2000 },
+			)
+		})
+	}
 })

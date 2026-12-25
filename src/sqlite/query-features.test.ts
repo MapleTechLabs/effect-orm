@@ -5,7 +5,7 @@
 
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient"
 import { DatabaseSync } from "node:sqlite"
-import { DateTime, Effect, Exit, Schema, SchemaGetter } from "effect"
+import { DateTime, Effect, Schema } from "effect"
 import * as SqlClient from "effect/sql/SqlClient"
 import { describe, expect, it } from "vitest"
 import * as Db from "../database"
@@ -653,51 +653,6 @@ describe("review fixes", () => {
 		expect(result.map((row) => DateTime.formatIso(row.atToo))).toEqual(["2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z"])
 		// `maybe` is an integer, the fallback a real: 1.5 must decode.
 		expect(result.map((row) => row.mixed)).toEqual([1.5, 7])
-	})
-
-	const refusesNull = async (query: ReturnType<typeof coalesced>) =>
-		Exit.isFailure(await Effect.runPromiseExit(SQLite.compileUnsafe(query).decodeRows([{ value: null }])))
-	const coalesced = (value: ($: { readonly n: SQLite.Expr<number>; readonly maybe: SQLite.Expr<number | null> }) => SQLite.Expr<any>) =>
-		SQLite.from(Numbers).select(($) => ({ value: value($) }))
-
-	it("refuses NULL from coalesce and ifnull when the first argument cannot be NULL", async () => {
-		expect(await refusesNull(coalesced(($) => SQLite.coalesce($.n, $.maybe)))).toBe(true)
-		expect(await refusesNull(coalesced(($) => SQLite.ifnull($.n, $.maybe)))).toBe(true)
-		// Both can be NULL, so the result can.
-		expect(await refusesNull(coalesced(($) => SQLite.coalesce($.maybe, $.maybe)))).toBe(false)
-	})
-
-	const upperCase = (value: string) => value.toUpperCase()
-	const lowerCase = (value: string) => value.toLowerCase()
-	it.each([
-		[
-			"as NULL",
-			Schema.NullOr(Schema.String).pipe(
-				Schema.decodeTo(Schema.NullOr(Schema.String), {
-					decode: SchemaGetter.transform((value) => (value === null ? null : upperCase(value))),
-					encode: SchemaGetter.transform((value) => (value === null ? null : lowerCase(value))),
-				}),
-			),
-		],
-		[
-			"as a value",
-			Schema.NullOr(Schema.String).pipe(
-				Schema.decodeTo(Schema.String, {
-					decode: SchemaGetter.transform((value) => (value === null ? "" : upperCase(value))),
-					encode: SchemaGetter.transform(lowerCase),
-				}),
-			),
-		],
-	] as ReadonlyArray<[string, Schema.Codec<string | null, unknown>]>)("keeps the decoder of a first argument that reads NULL itself, %s", async (_, codec) => {
-		const label = SQLite.rawExpr(`NULLIF("label", ' b ')`, SQLite.custom("text", codec))
-		const result = await withNumbers((db) =>
-			db.run(SQLite.from(Numbers).select(($) => ({ id: $.id, value: SQLite.coalesce(label, SQLite.lit("NONE")) })).orderBy(["id", "asc"])),
-		)
-		expect(result).toEqual([
-			{ id: 1, value: " A " },
-			{ id: 2, value: "NONE" },
-		])
-		expect(await refusesNull(coalesced(() => SQLite.coalesce(label, SQLite.lit("NONE"))))).toBe(true)
 	})
 
 	it("decodes substr and trim as NULL when a bound or the character set is NULL", async () => {

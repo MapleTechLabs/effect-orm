@@ -1,6 +1,6 @@
 import { Schema, type DateTime } from "effect"
 import { isExprLike, makeExpr, operandOf, toFragment, type Comparable, type Condition, type Expr, type ParamsIn, type Widen } from "../ch/expr"
-import { acceptsSqlNull, coalesceSchema, mergeResultSchemas, schemaOf, withoutNull } from "../ch/define-fn"
+import { acceptsSqlNull, mergeResultSchemas, schemaOf, withoutNull } from "../ch/define-fn"
 import { QueryBuilderDefect } from "../ch/errors"
 import { fail } from "../ch/failure"
 import { builtins, type SqliteOnly } from "../ch/functions/builtin"
@@ -120,14 +120,15 @@ export const length = <P>(expr: Expr<string | Uint8Array | null, P>): Expr<numbe
 	makeExpr(scalar.lazy(() => `length(${sql(expr)})`, "length"), Schema.NullOr(Schema.Int))
 
 /**
- * How `coalesce(first, fallback)` decodes: as either one with an expression
- * fallback. A plain fallback is written through `first`'s codec, so it decodes
- * as `first` does, without its NULL.
+ * How `coalesce(first, fallback)` decodes: `first`'s codec without its NULL
+ * (kept as it is when it has none), merged with an expression fallback's own
+ * codec, NULL included when the fallback can be NULL. A plain fallback is
+ * written through `first`'s codec, so it decodes as `first` does.
  */
 const fallbackResult = (first: Expr<unknown, any>, fallback: unknown): Schema.Codec<any, unknown> | undefined => {
 	const own = schemaOf(first)
-	if (isExprLike(fallback)) return coalesceSchema(own, schemaOf(fallback))
 	const present = own === undefined ? undefined : (withoutNull(own) ?? (acceptsSqlNull(own) ? undefined : own))
+	if (isExprLike(fallback)) return mergeResultSchemas([present, schemaOf(fallback)])
 	return present ?? valueSchema(fallback)
 }
 

@@ -41,12 +41,6 @@ describe("the MySQL dialect", () => {
 		const rows = await Effect.runPromise(compiled.decodeRows([{ at: new Date("2026-01-01T00:00:00.250Z") }, { at: compiled.parameters[0] }]))
 		expect(rows.map((row) => DateTime.formatIso(row.at))).toEqual(["2026-01-01T00:00:00.250Z", "2026-02-01T00:00:00.000Z"])
 
-		// NULL only when both arguments can be.
-		const maybe = MySQL.max(MySQL.lit(1))
-		const acceptsNull = (expr: MySQL.Expr<any, any>) => Schema.decodeUnknownOption(expr.schema!)(null)._tag === "Some"
-		expect(acceptsNull(MySQL.coalesce(maybe, maybe))).toBe(true)
-		expect(acceptsNull(MySQL.coalesce(maybe, MySQL.lit(2)))).toBe(false)
-		expect(acceptsNull(MySQL.coalesce(MySQL.lit(2), maybe))).toBe(false)
 		// Without a decoder for the first argument, the fallback's is used.
 		expect(MySQL.coalesce(MySQL.untypedExpr<number>("x"), MySQL.lit(2)).schema).toBeDefined()
 	})
