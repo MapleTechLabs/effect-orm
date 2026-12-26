@@ -1,5 +1,74 @@
 # @maple-dev/effect-orm
 
+## 2.0.0
+
+### Major Changes
+
+- b225b55: `PG.int8` refuses a value past 2^53 (`Number.MAX_SAFE_INTEGER`) with an error, as `MySQL.bigint` and `SQLite.integer` already do. It used to round it, so two ids, or two tenants, could become the same number, and a lookup or a relation could then return the other one's row. `findMany` also refuses to load a relation from such a rounded key or tenant on every database, such as a ClickHouse `UInt64`; a key in a float column is exact and still works.
+  
+  **Breaking:** a query that reads, compares or writes such a value through `PG.int8` now fails as a whole instead of rounding it. Besides ids this meets nanosecond timestamps, `max` and `coalesce` over them, a server default such as the largest `int8` when it is returned, and a bound such as `lt(2 ** 63)`. Declare the column as a bigint, as docs/postgres.md shows, and with it the columns it is related to. `paginate` now takes several bigint keys.
+- b225b55: `findMany` with parent rows of several tenants gives each row only the related rows and `_count` of its own tenant, as it already did for one tenant and as relation filters do. Before, a level whose parent rows carried several tenants matched on the key alone, so ids that two tenants both use mixed their rows. A parent row whose tenant is NULL now has no related rows.
+  
+  **Breaking:** a relation meant to reach rows of another tenant (a shared owner, a globally unique id) finds none of them any more. Set `crossTenant: true` on that relation: `r.one("users", { from: "authorId", to: "id", crossTenant: true })`. Under `requireTenantScope` that level then runs without `crossTenant: true` on the whole `findMany`. Relations where one of the tables has no `tenantColumn` are unchanged. `crossTenant: false`, which 1.5.0 needed for this, is now the default and can go.
+
+## 1.5.0
+
+### Minor Changes
+
+- b43fcc9: An insert into a ClickHouse table that leaves out a column declared `default: undefined` or `defaultExpr: undefined` now fails when it compiles. The option makes the column optional in the insert's type but writes no `DEFAULT`, so ClickHouse stored the type's empty value (`0`, `""`) without an error. Write the column, or give its definition a default.
+  
+  No type changes. The table still builds, its DDL and its reads are the same, and an insert that writes the column works as before. A nullable column can still be left out, and so can any column of an `external` table, whose `DEFAULT` the definition does not know. Postgres is unchanged: it refuses the row itself, with a `NOT NULL` error.
+- 5c531cb: `Db.batch` on Postgres sends its statements in one round trip between `BEGIN` and `COMMIT`, with `@effect/sql-pg` 4.2 or later. It used one round trip per statement. A failed statement, or a row that does not decode, still rolls the whole batch back.
+  
+  What changes with it:
+  
+  - A `DatabaseError` carries the SQL of the whole batch, so it no longer says which statement failed.
+  - The batch is one client span instead of one per statement.
+  
+  Earlier versions of the client, and other clients, behave as before.
+- dd1d5eb: Relations take `crossTenant`. With `crossTenant: false`, `findMany` always gives each row the related rows and `_count` of its own tenant. Without it, a level whose parent rows carry several tenants still matches on the key alone, so ids that two tenants both use mix their rows; `findMany` now logs a warning, once per relation, when it loads such rows. `crossTenant: true` says that it is meant, and lets the level run under `requireTenantScope`. The next major version makes `false` the default.
+  
+  `findMany` also refuses to load a relation from a whole number past 2^53, such as an `int8` id read through `PG.int8`. JavaScript rounds it, so the related rows could be another row's. The whole `findMany` then fails; before, the relation came back wrong, empty or right by luck. A key in a float column is exact and still works. `paginate` now takes several bigint keys.
+- d6d3034: A generated SQLite or D1 table rebuild now stops when the table has a trigger, or an index the definitions do not know, such as a partial unique index. The rebuild drops the old table, which took them away without an error. The failure names `triggers_or_undeclared_indexes_prevent_rebuild` and leaves the database as it was. Add the `DROP` and the `CREATE` to the rebuild's own `migration.sql`, before and after its statements. Rebuilds that are already generated do not have the check; regenerate the ones not yet applied.
+  
+  The exported `rebuild_table` op has two new required fields, `indexes` and `formerUniques`, for code that builds the op by hand.
+- dd1d5eb: Fails in this release where the one before went on, each described in its own entry:
+  
+  - `findMany` with a relation key or tenant that is a rounded number past 2^53.
+  - A ClickHouse insert that leaves out a column declared `default: undefined` or `defaultExpr: undefined`.
+  - `transaction` whose body caught a deadlock on MySQL or MariaDB, or a statement error on PGlite.
+  - `migrate` after a ClickHouse statement that timed out or lost its connection: the migration is `uncertain` until you record its outcome.
+  - `null` written to a column that is `nullable()` JSON in the schema but `NOT NULL` in the database.
+  - A Postgres migration that shortens a text column holding longer values, or makes a `boolean` a plain `char`.
+  - A SQLite or D1 table rebuild, when the table has a trigger or an index the definitions do not know.
+  - `PG.coalesce` in a query for another database, which is now a type error.
+  - `Db.batch` on ClickHouse with Effect 4.2 or later, which ran the statements one by one.
+
+### Patch Changes
+
+- 2c4e245: Three generated ClickHouse migrations that the server refused now apply. A column is dropped after the TTL and the column defaults that read it have changed, not before, and a dropped computed column goes before the columns it reads. Turning a `materialized` or `alias` column into a plain one writes `REMOVE MATERIALIZED` or `REMOVE ALIAS` instead of `REMOVE DEFAULT`; this one also repairs a migration that is already generated and stopped there.
+- c999c0f: `Db.batch` on ClickHouse fails with `TransactionUnsupported` and sends nothing on Effect 4.2 too, as it does on earlier versions. Effect 4.2 gave every SQL client a `batch` method, which was taken for D1's atomic one, so the statements ran one by one and a failure left the earlier writes in place.
+- 89c5fd0: `coalesce` on Postgres and MySQL reads a value its fallback's type refuses with the first argument's type. Only the fallback's type was tried, so `PG.coalesce($.at, PG.param.dateTime("since"))` failed with `CompiledQueryDecodeError` on every row whose `at` was set and sent as a `Date`. Every row that decoded before decodes to the same value, with one exception: a `coalesce` whose first argument has a custom codec, in a branch of a `UNION ALL` before the last, or as the value of `lead` or `lag` with a fallback expression. There that codec can now also read values of the other branch or of the fallback.
+- 6127264: On Postgres, MySQL and SQLite, comparing a subquery's column that comes from `param.dateTime` (selected as it is, or as a `coalesce` fallback) with a `Date` or `DateTime.Utc` compares that instant. The milliseconds were dropped, and Postgres read the value in the session's time zone, so a comparison could return the wrong rows. Compared text, a whole second on MySQL and SQLite, and ClickHouse SQL are unchanged.
+- 8c2b9b8: Writing `null` to a nullable JSON column whose schema also accepts `null`, such as `PG.nullable(PG.jsonb())`, now stores SQL NULL. It stored the JSON text `null`, so `isNull()` did not find the row and `isNotNull()` did. The same holds on SQLite, MySQL, MariaDB and for a custom JSON column on ClickHouse. Reads do not change: both forms read back as before, and a codec that reads NULL as a value of its own, such as `Schema.OptionFromNullOr`, still does.
+  
+  - Rows written earlier keep the JSON `null`. To turn them into SQL NULL:
+    - Postgres (`jsonb`): `UPDATE t SET c = NULL WHERE c = 'null'::jsonb`
+    - MySQL and MariaDB: `UPDATE t SET c = NULL WHERE JSON_TYPE(c) = 'NULL'`
+    - SQLite: `UPDATE t SET c = NULL WHERE c = 'null'`
+    - ClickHouse: `ALTER TABLE t UPDATE c = NULL WHERE c = 'null'`
+  - If the column is `nullable()` in the schema but `NOT NULL` in the database, writing `null` stored JSON `null` before and now fails. Make the column nullable in the database, or take `nullable()` off: `PG.jsonb()` still stores JSON `null`.
+- d6879f9: A ClickHouse backfill or hand-written statement that ends in a client timeout or a dropped connection is no longer run again by the next `migrate`. The server may still be running it, or have finished it, so a second run could insert the same rows twice. The migration is now `uncertain`, as it already was after a crash: check the database, then record the outcome with `effect-orm resolve` (or `resolveStep`).
+- a82fe8d: A MySQL or MariaDB deadlock is recognised by its error number (1213) too, not only by the reason `@effect/sql-mysql2` gives it. With a client that labels every driver error `UnknownError`, a transaction whose body caught a deadlock still succeeded, without what it had written before. It now fails with the deadlock, as with `@effect/sql-mysql2`. The error's `errorCode` and `sqlState` are also found behind an error whose `reason` is a text. `migrate` reads such an error too: a ClickHouse statement the server answered with an error is then `failed`, not `uncertain`. A lock wait timeout (1205) still undoes only its statement.
+- 2ab7c86: On MySQL and MariaDB, a `unionAll` with `orderBy` and `limit` also writes them into each branch that reads one whole table, so an index on the sort key serves the newest rows of several tables. Both servers read every row of every branch before. It applies when each sort key is a plain column of the same number, date, time or boolean type in every branch, and `limit + offset` is at most 10,000. A branch with a `where`, a join or a subquery compiles as before; the docs say how to limit one yourself. Which of several rows that tie on the whole sort key are returned was never defined and can differ.
+- ed9d1bd: `PG.coalesce` carries `PostgresOnly` in its type, as the other Postgres functions do. Using it in a query compiled for ClickHouse, SQLite or MySQL is now a type error; before, it passed the typecheck and failed at compile.
+- 49c25b7: Making an existing Postgres column an identity (for example, moving from `serial`) now continues after the column's highest value. The new sequence started at 1, so the next inserts failed with a duplicate key, or repeated ids already in use where the column had no unique key.
+- e7c7ea0: A Postgres migration that shortens a `varchar(n)` or `char(n)` column, or makes a text column a plain `char`, no longer cuts off longer text without a word: Postgres now refuses it, and the migration rolls back. Making a `boolean` column a plain `char` is refused the same way; it stored `t` and `f` before. These changes, which always failed, now apply: text to an enum or `jsonb` with the same default, a type change on a column a partial index compares or on both sides of a foreign key, a column that leaves the primary key and becomes nullable, and an identity column that gets a default or becomes nullable.
+- 703e1ef: A transaction the server has already rolled back no longer succeeds when its body catches the error.
+  
+  - **MySQL and MariaDB.** A deadlock rolls back the whole transaction. When the body caught that error, what it had written was gone, each later statement was committed on its own, and `transaction` succeeded. Later statements are now refused, and `transaction` fails with the deadlock's `DatabaseError`. A deadlock inside a nested transaction is reported as the deadlock too, so `retry: "contention"` retries it.
+  - **PGlite.** After a caught statement error Postgres answers COMMIT with a rollback. `transaction` succeeded and ran its `afterCommit` hooks, although nothing was written. It now fails with `TransactionCommitFailed`, as it does on `@effect/sql-pg`. Put a statement that may fail in a nested transaction to keep the rest.
+
 ## 1.4.1
 
 ### Patch Changes

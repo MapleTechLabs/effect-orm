@@ -126,7 +126,7 @@ const seek = (
 	// Equal values bind one shared param, and Postgres cannot type `($1, $1)` against keys of
 	// different types (`int8`, `int4`): "inconsistent types deduced". The expanded form compares
 	// each key on its own, where a shared param is fine.
-	const plain = values.filter((value) => !isExprLike(value)).map((value) => JSON.stringify(value))
+	const plain = values.filter((value) => !isExprLike(value)).map((value) => (typeof value === "bigint" ? String(value) : JSON.stringify(value)))
 	const distinct = new Set(plain).size === plain.length
 	if (rowSeek && distinct && directions.every((direction) => direction === directions[0])) {
 		return makeCond(

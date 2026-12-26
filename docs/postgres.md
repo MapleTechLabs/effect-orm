@@ -111,11 +111,27 @@ escape, so a select key, alias or CTE name that spells `__PARAM_` fails the comp
 | `custom(sql, schema, literalSchema?)` | anything | the schema's type | whatever the schema reads |
 | `brand(type, schema)` | the base type | the schema's type | what the base type reads |
 
-`int8` and `numeric` decode to `number`, so values beyond 2^53 or a double's precision lose
-digits. Where exact digits matter, declare
-`PG.custom("int8", Schema.Union([Schema.BigInt, Schema.BigIntFromString]))`: drivers send int8 as a
-`bigint` (PGlite, postgres.js with `types.bigint`) or as a string (node-postgres), and this reads
-both as a `bigint`. A `timestamptz`
+`int8` and `numeric` decode to `number`. An `int8` past 2^53 is refused, as a decode error or in a
+comparison or write, because two such values can round to one number. A `numeric` past a double's
+precision loses digits, so do not use one for an id or a tenant that large. Where exact digits matter, declare a
+`bigint` column that reads every form a driver sends: text (node-postgres), a `bigint`, and on PGlite
+a number while it is a safe integer.
+
+```ts
+const NumberToBigInt = Schema.Int.pipe(
+	Schema.decodeTo(Schema.BigInt, {
+		decode: SchemaGetter.transform((value: number) => BigInt(value)),
+		encode: SchemaGetter.transform((value: bigint) => Number(value)),
+	}),
+)
+// Text comes first: it is the form a compared value is sent in.
+const int8Exact = PG.custom("int8", Schema.Union([Schema.BigIntFromString, Schema.BigInt, NumberToBigInt]))
+```
+
+Two related columns must both be declared this way, and arithmetic (`$.id.add(1)`) does not work on
+such a column.
+
+A `timestamptz`
 compared against a `Date`, a `DateTime.Utc` or a string is written as an ISO-8601 instant,
 which no session time zone can reinterpret; a zoneless string is read as UTC.
 

@@ -89,7 +89,7 @@ Each level of `with` is one ordinary builder query: every column of the target t
 `WHERE <to> IN (<the from values of the level above>)`, plus the level's own `where` and
 `orderBy`. The loader groups the rows by key and puts them under their parents. A level with no
 keys sends no statement. A tree with three levels sends three statements, whatever the number of
-rows.
+rows, except for very long key lists and [some levels with several tenants](#tenant-scope-on-every-level).
 
 The relations of one level, `_count` included, load at the same time, up to 5 at once, so five
 relations wait about as long as one. Each takes a connection from the pool while it runs. All the
@@ -113,19 +113,43 @@ Each level runs through `run`, so each level has its own
 
 When the parent rows all carry one tenant, and both tables declare a `tenantColumn`, the nested
 query also gets `<tenant column> = <that tenant>`. That pins the level the same way a hand-written
-filter does. It also hides a child row whose tenant differs from its parent's.
+filter does.
+
+A related row always has its parent's tenant when both tables declare a `tenantColumn`, also when
+the parent rows carry several tenants and two of them use the same id. A parent whose tenant is
+NULL has no related rows. Where rows of any tenant should match, say so on the relation:
+
+```ts
+authors: r.one("users", { from: "authorId", to: "id", crossTenant: true })
+```
+
+Its level gets no pin and is declared `.crossTenant()`, so `requireTenantScope` runs it. Its
+filters and `count` do not compare tenants either. They are part of the query that holds them, so
+`requireTenantScope` refuses that query unless it is itself declared cross-tenant. The levels below
+such a relation follow the tenants of the rows it finds: with rows of several tenants they are
+refused as any other level is, so declare them or the whole `findMany` too.
+
+A level with parents of several tenants is still one statement. Two exceptions send one statement
+per tenant concerned: tenants that differ only in case or in trailing spaces, or that hold other
+characters than ASCII, because the database's collation decides whether they are equal. On D1, which
+binds 100 values, a level also takes one statement per 50 tenants, fewer when its own `where` binds
+values.
+
+Declare the two tenant columns with the same collation. A statement compares with the related
+table's column: where that one ignores case, tenants `a` and `A` read each other's rows.
 
 A level gets no pin when:
 
 - the parent table has no `tenantColumn`;
 - the parent rows carry more than one tenant.
 
-That level is then `"cross-tenant"`, and `requireTenantScope` refuses it. There is one exception:
+That level is then `"cross-tenant"`, and `requireTenantScope` refuses it unless the relation is
+`crossTenant: true`. There is one exception:
 if the relation's `to` column is the target's tenant column and the level has one key, the
 one-value `IN` scopes it already. With `crossTenant: true`, every level is declared
 cross-tenant and runs.
 
-_(Backed by `src/database/relations.test.ts`.)_
+_(Backed by `src/database/relations.test.ts` and `src/mysql/relations-tenants.test.ts`.)_
 
 ## Filter by relations
 

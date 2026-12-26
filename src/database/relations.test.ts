@@ -179,14 +179,14 @@ layer(Scoped, { excludeTestServices: true })("findMany tenant scope", (it) => {
 		}),
 	)
 
-	it.effect("crossTenant declares every level", () =>
+	it.effect("crossTenant declares every level, and each row keeps to its own tenant", () =>
 		Effect.gen(function* () {
 			const units = yield* Db.findMany(tenancy.units, {
 				orderBy: ($) => [[$.id, "asc"]],
 				with: { locks: { orderBy: ($) => [[$.id, "asc"]] } },
 				crossTenant: true,
 			})
-			expect(units.map((unit) => unit.locks.map((lock) => lock.id))).toEqual([[10, 21], [20]])
+			expect(units.map((unit) => unit.locks.map((lock) => lock.id))).toEqual([[10], [20]])
 		}),
 	)
 })

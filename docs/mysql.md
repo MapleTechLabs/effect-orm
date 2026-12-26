@@ -191,7 +191,21 @@ only with `host`, `port`, `database`, `username` and `password`, not with `url`,
 and `poolConfig: { timezone: "Z", disableEval: true }`. Over the text protocol the server prints some `DOUBLE` results one ULP off
 (93188483.89857809 reads back as …808); prepared statements send the exact bits.
 
-`Db.stream` reads through mysql2's row stream. Transactions and nested savepoints use the
+**Cap the prepared statements.** mysql2 keeps up to 16,000 of them open on each connection, while
+the server allows 16,382 by default in total (`max_prepared_stmt_count`), for all its clients. Statements
+whose text varies fill that up: a number in arithmetic (`$.balance.add(5)`), `limit` and `offset`
+are part of the text, and so is the length of an `IN` list or of a multi-row insert. From then on
+every new statement fails with `Can't create more than max_prepared_stmt_count statements`. Set
+`maxPreparedStatements` so that it, times the connections of all your processes, stays below the
+server's limit: `?timezone=Z&maxPreparedStatements=100` in the `url`, or in `poolConfig` when you
+give `host` and the rest. mysql2 then closes the least recently used one.
+
+`Db.stream` reads through mysql2's row stream. In a transaction, do not run a statement for each
+row of a stream: the statement waits for the stream to end, and the stream waits for its
+reader. Past what fits in the buffers, from about a thousand rows depending on their size, both
+wait forever. Read the rows in pages, or stream outside the transaction.
+
+Transactions and nested savepoints use the
 client's `withTransaction`. `isolationLevel` (`read committed`, `repeatable read`,
 `serializable`) and `accessMode` are applied by the statement that starts the transaction:
 `SET TRANSACTION ISOLATION LEVEL …; START TRANSACTION READ ONLY`, since MySQL refuses
