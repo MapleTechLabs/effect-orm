@@ -1,5 +1,23 @@
 # @maple-dev/effect-orm
 
+## 2.0.1
+
+### Patch Changes
+
+- b8869ca: Relations and lookups find rows whose key differs only in spelling, where the database calls the two equal. On a case-insensitive column (MySQL's default collation, SQLite's `NOCASE`, Postgres's `citext`), a child with `ada@x.io` belongs to the parent `Ada@x.io`. Before, `findMany` read that child and dropped it: the relation was empty or `null` and `_count` was 0. `findById` failed with `NoSuchElementError`, and `findAllBy` left the row out. The same held for a Postgres uuid looked up in capitals.
+  
+  What changes for you:
+  
+  - **More rows on case-insensitive columns.** `findMany`, `_count`, `findById` and `findAllBy` now return the rows that were missing. Code that worked around the gap, or that relied on `findById` failing for another spelling, will see the difference.
+  - **More statements when keys look alike.** Keys such as `ada` and `Ada` are read by separate statements, also on a case-sensitive column: 500 such pairs take two statements instead of one. After eight spellings of one key the rest are read together, and the database is asked which key each row matched. It is also asked when a row's key differs from every key asked for in more than case, trailing spaces or a number's zeros, or looks like a key with characters other than ASCII. That takes about two statements for each halving of the keys. Other reads send the same SQL as before.
+  - **Give both key columns the same collation.** The related table's column decides how keys are compared. Where the two differ, such as `utf8mb4_bin` and MySQL's default, a parent can now get rows that a join would give to another spelling of its key.
+- 58dc981: A transaction on MariaDB no longer succeeds after the server rolled it back with error 1020 ("Record has changed since last read"). MariaDB sends it when a transaction writes to or locks a row that another one changed after its snapshot; `innodb_snapshot_isolation` turns this on, and it is on by default since MariaDB 11.6.2. When the body caught the error, what it had written was gone, and what it wrote after was committed. `transaction` now fails with the error, as after a deadlock, and `isContention` and `retry: "contention"` treat it as one.
+- f3da920: Postgres migrations know every spelling of `varchar(n)` and `char(n)`. New are `char varying(n)`, `nchar varying(n)`, `national char varying(n)`, `national character varying(n)`, `nchar(n)`, `national char(n)` and `national character(n)`, as in `PG.custom("nchar(5)", ...)`.
+  
+  **Migrations that are now refused:** one that changes a column to one of these seven types while a stored value is longer than `n`. Postgres stops it with "value too long" and the data stays as it was, as already with `varchar(5)`. Before, the migration cut the text off without a word. If every value fits, it runs as before. To shorten the values, do so in a migration of your own first, or declare a longer type.
+  
+  `verify` no longer reports such a column as different from the database, which calls it `character(5)`. If your schema already uses one, the next `generate` writes the type once more under that name; it changes no rows.
+
 ## 2.0.0
 
 ### Major Changes
