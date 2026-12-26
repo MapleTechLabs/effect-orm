@@ -21,9 +21,9 @@ const schema = Db.defineRelations({ parents: Parents, children: Children }, (r) 
 const COUNT = 2_300
 // Text that a wrong escape, a type conversion or a collation would change.
 const odd = ["1", "01", "1.0", "1e3", "", " ", "null", "true", "a", "A", 'say "hi"', "it's", "back\\slash", "[1]", "{}", "é", "e\u0301", "日本", "🙂", "\u2028", "\n\t", "?", "%"]
-// `odd` has keys that differ only in case, in spaces, in trailing zeros and in
-// Unicode form. One key alone is read for each, to learn that SQLite tells them apart.
-const SPELLINGS = 4
+// `odd` has up to four keys that a collation could call equal (`\u2028`, `\n\t`, a space and
+// nothing), so its keys go in four lists, where one was enough for the others.
+const MORE_LISTS = 3
 const rows = Array.from({ length: COUNT }, (_, i) => ({
 	id: i === 0 ? Number.MAX_SAFE_INTEGER : i === 1 ? -5 : i,
 	code: odd[i] ?? `code-${i}`,
@@ -50,7 +50,7 @@ const read = <A, E>(dialect: typeof SQLite.sqliteDialect, effect: Effect.Effect<
 	}).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" })))
 
 describe("long key lists on D1", () => {
-	for (const [relation, statements] of [["byId", 3], ["byCode", 3 + SPELLINGS], ["byFraction", 24]] as const)
+	for (const [relation, statements] of [["byId", 3], ["byCode", 3 + MORE_LISTS], ["byFraction", 24]] as const)
 		it.effect(`${relation}: reads what bound keys read, in ${statements} statements`, () =>
 			Effect.gen(function* () {
 				const find = Db.findMany(schema.parents, { orderBy: ($) => [[$.id, "asc"]], with: { [relation]: relation === "byFraction" ? { where: ($: any) => [$.id.gt(-10)] } : true } as unknown as { byCode: true } })
@@ -58,7 +58,7 @@ describe("long key lists on D1", () => {
 				const d1 = yield* read(SQLite.d1Dialect, find)
 				expect(d1.result).toEqual(bound.result)
 				expect(d1.result.every((row) => (row as any)[relation].length === 1)).toBe(true)
-				expect(bound.sent).toHaveLength(relation === "byCode" ? 2 + SPELLINGS : 2)
+				expect(bound.sent).toHaveLength(relation === "byCode" ? 2 + MORE_LISTS : 2)
 				expect(d1.sent).toHaveLength(1 + statements)
 				// Fractions are not sent as JSON: they keep lists, of 99 next to the `where` value.
 				expect(d1.sent.slice(1, 4).every((sql) => sql.includes("json_each"))).toBe(relation !== "byFraction")
@@ -74,7 +74,7 @@ describe("long key lists on D1", () => {
 				Effect.forEach([...rows.map((row) => row.code), "missing"], (code) => byCode(code), { concurrency: "unbounded" }),
 			)
 			expect(result).toEqual([...rows.map((row) => [{ id: row.id, code: row.code }]), []])
-			expect(sent).toHaveLength(3 + SPELLINGS)
+			expect(sent).toHaveLength(3 + MORE_LISTS)
 		}),
 	)
 

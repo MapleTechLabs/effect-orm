@@ -34,7 +34,7 @@ import {
 	type TransactionError,
 } from "./errors"
 import { isSqlTemplate, renderTemplate, type SqlTemplate } from "./sql"
-import { errorCodeOf, firstLine, reasonOf, sqlStateOf, toDatabaseError } from "./sql-error"
+import { errorCodeOf, firstLine, isDeadlock, reasonOf, sqlStateOf, toDatabaseError } from "./sql-error"
 import { traceBatch, traceStatement, traceStream, type StatementObservation, type TraceOptions, type TracedStatement } from "./tracing"
 
 /** SQL and the values bound to its placeholders. A `CompiledQuery` is one. */
@@ -312,6 +312,17 @@ export interface FromSqlClientOptions<Functions extends string = string> {
 interface OpenState {
 	open: boolean
 	readonly client: SqlClient.SqlClient
+	/** Shared by a transaction and its savepoints. */
+	readonly server: ServerState
+}
+
+// What the statements' errors say of the transaction on the server, which can
+// have ended it while the body goes on because it caught the error.
+interface ServerState {
+	/** MySQL's deadlock: the server rolled back the whole transaction, and what follows would commit on its own. */
+	rolledBack: DatabaseError | undefined
+	/** A statement failed. Postgres then refuses to commit, unless a savepoint took the failure back. */
+	failed: boolean
 }
 /** @internal — also read by `resolver.ts` to keep batches inside one transaction. */
 export class TransactionOpen extends Context.Service<TransactionOpen, OpenState>()("@maple-dev/effect-orm/TransactionOpen") {}
@@ -324,13 +335,12 @@ class BodyDefect {
 	constructor(readonly cause: Cause.Cause<unknown>) {}
 }
 
-const CONTENTION_REASONS = new Set(["SerializationError", "DeadlockError"])
 const CONTENTION_STATES = new Set(["40001", "40P01"])
 
 /** A serialization failure or deadlock: safe to replay as a fresh transaction. */
 export const isContention = (error: unknown): boolean =>
 	(error instanceof DatabaseError || error instanceof TransactionCommitFailed) &&
-	(CONTENTION_REASONS.has(error.reason) || (error.sqlState !== undefined && CONTENTION_STATES.has(error.sqlState)))
+	(error.reason === "SerializationError" || isDeadlock(error) || (error.sqlState !== undefined && CONTENTION_STATES.has(error.sqlState)))
 
 const settingsOf = (options: TransactionOptions): TransactionSettings => ({
 	isolationLevel: options.isolationLevel,
@@ -387,17 +397,35 @@ export const fromSqlClient = <Functions extends string = string>(
 	// A statement carrying the context of a transaction that has ended would run
 	// on a connection already back in the pool. That is a bug (a fiber forked in
 	// the transaction and never joined), so it is a defect, not an error to handle.
-	const guard = (statement: Statement) =>
-		Effect.flatMap(Effect.serviceOption(TransactionOpen), (state) =>
-			Option.isSome(state) && state.value.client === sql && !state.value.open
-				? Effect.die(
-						new TransactionClosed({
-							message: "a statement ran after its transaction ended; join fibers forked inside a transaction before it returns",
-							sql: statement.sql,
-						}),
-					)
-				: observe(statement),
-		)
+	const guard = (statement: Statement): Effect.Effect<void, DatabaseError> =>
+		Effect.flatMap(openState, (state) => {
+			if (state === undefined) return observe(statement)
+			if (!state.open) {
+				return Effect.die(
+					new TransactionClosed({
+						message: "a statement ran after its transaction ended; join fibers forked inside a transaction before it returns",
+						sql: statement.sql,
+					}),
+				)
+			}
+			return state.server.rolledBack === undefined ? observe(statement) : Effect.fail(state.server.rolledBack)
+		})
+
+	/** The transaction of this database the fiber is in, open or ended. */
+	const openState = Effect.map(Effect.serviceOption(TransactionOpen), (state) =>
+		Option.isSome(state) && state.value.client === sql ? state.value : undefined,
+	)
+
+	/** The driver's error as a `DatabaseError`, noted on the transaction it happened in. */
+	const failed = (statement: string) => (cause: unknown): Effect.Effect<never, DatabaseError> =>
+		Effect.flatMap(openState, (state) => {
+			const error = toDatabaseError(statement)(cause)
+			if (state !== undefined) {
+				state.server.failed = true
+				if (dialect.functions === "mysql" && isDeadlock(error)) state.server.rolledBack ??= error
+			}
+			return Effect.fail(error)
+		})
 
 	// A plain Statement has no scope, so only a compiled one can be refused.
 	const checkScope = <S extends Statement & Partial<Pick<CompiledQuery<unknown>, "tenantScope" | "crossTenantDeclared">>>(
@@ -421,9 +449,8 @@ export const fromSqlClient = <Functions extends string = string>(
 			dialect,
 			statement,
 			guard(statement).pipe(
-				Effect.andThen(driver(raw.unsafe<Record<string, unknown>>(statement.sql, statement.parameters ?? []))),
+				Effect.andThen(Effect.catch(driver(raw.unsafe<Record<string, unknown>>(statement.sql, statement.parameters ?? [])), failed(statement.sql))),
 				Effect.map((rows): ReadonlyArray<Record<string, unknown>> => rows),
-				Effect.mapError(toDatabaseError(statement.sql)),
 			),
 			(rows) => rows.length,
 			traceOptions,
@@ -461,9 +488,8 @@ export const fromSqlClient = <Functions extends string = string>(
 				dialect,
 				resolved,
 				guard(resolved).pipe(
-					Effect.andThen(driver(command(raw.unsafe(resolved.sql, resolved.parameters ?? [])))),
+					Effect.andThen(Effect.catch(driver(command(raw.unsafe(resolved.sql, resolved.parameters ?? []))), failed(resolved.sql))),
 					Effect.asVoid,
-					Effect.mapError(toDatabaseError(resolved.sql)),
 				),
 				undefined,
 				traceOptions,
@@ -533,8 +559,7 @@ export const fromSqlClient = <Functions extends string = string>(
 							dialect,
 							compiled,
 							guard(compiled).pipe(
-								Effect.andThen(driver(raw.unsafe(compiled.sql, compiled.parameters ?? []).raw)),
-								Effect.mapError(toDatabaseError(compiled.sql)),
+								Effect.andThen(Effect.catch(driver(raw.unsafe(compiled.sql, compiled.parameters ?? []).raw), failed(compiled.sql))),
 								Effect.flatMap((result) => writeResultOf(result, readsKey(filled, compiled.kind), compiled.sql)),
 							),
 							undefined,
@@ -554,8 +579,13 @@ export const fromSqlClient = <Functions extends string = string>(
 			: traceStream(
 					dialect,
 					statement,
-					Stream.unwrap(Effect.as(guard(statement), driverStream(raw.unsafe<Record<string, unknown>>(statement.sql, statement.parameters ?? []).stream))).pipe(
-						Stream.mapError(toDatabaseError(statement.sql)),
+					Stream.unwrap(
+						Effect.as(
+							guard(statement),
+							driverStream(raw.unsafe<Record<string, unknown>>(statement.sql, statement.parameters ?? []).stream).pipe(
+								Stream.catch((cause) => Stream.fromEffect(failed(statement.sql)(cause))),
+							),
+						),
 					),
 					traceOptions,
 				)
@@ -601,7 +631,11 @@ export const fromSqlClient = <Functions extends string = string>(
 	// off the client, as D1 offers no transaction to run them in otherwise.
 	// Every client has a `batch` from Effect 4.2, but most run the statements
 	// one at a time, so elsewhere it is no substitute for a transaction.
-	const nativeBatch = dialect.functions === "sqlite" ? (sql as { readonly batch?: unknown }).batch : undefined
+	const clientBatch = (sql as { readonly batch?: unknown }).batch
+	const nativeBatch = dialect.functions === "sqlite" ? clientBatch : undefined
+	// @effect/sql-pg's sends them in one write and reads every result in one
+	// round trip, on the open transaction's connection when there is one.
+	const oneTrip = dialect.name === "postgres" && sql.driver === "pg" && typeof clientBatch === "function"
 	const batch: DatabaseApi["batch"] = (queries, params) => {
 		const list = queries as unknown as ReadonlyArray<Runnable>
 		const prepared = Effect.forEach(list, (runnable) =>
@@ -619,7 +653,7 @@ export const fromSqlClient = <Functions extends string = string>(
 					dialect,
 					compiled,
 					driver(
-						(nativeBatch as (statements: ReadonlyArray<unknown>) => Effect.Effect<ReadonlyArray<ReadonlyArray<Record<string, unknown>>>, unknown>).call(
+						(clientBatch as (statements: ReadonlyArray<unknown>) => Effect.Effect<ReadonlyArray<ReadonlyArray<Record<string, unknown>>>, unknown>).call(
 							sql,
 							statements,
 						),
@@ -636,8 +670,13 @@ export const fromSqlClient = <Functions extends string = string>(
 						: Effect.flatMap(rows(query), (wire) => query.decodeRows(wire)),
 				),
 			)
-		return Effect.flatMap(prepared, (compiled) =>
-			typeof nativeBatch === "function" && capabilities.support === "none" ? viaBatch(compiled) : inTransaction(compiled),
+		return Effect.flatMap(prepared, (compiled): Effect.Effect<unknown, unknown, unknown> =>
+			typeof nativeBatch === "function" && capabilities.support === "none"
+				? viaBatch(compiled)
+				: oneTrip && compiled.length > 1
+					? // Reads too: the client's transaction may carry an isolation level or a role.
+						transaction(viaBatch(compiled))
+					: inTransaction(compiled),
 		).pipe(
 			Effect.withSpan("effect_orm.batch", { attributes: { "db.operation.batch.size": list.length } }),
 		) as Effect.Effect<any, any, any>
@@ -658,6 +697,20 @@ export const fromSqlClient = <Functions extends string = string>(
 						schedule: retry?.schedule ?? Schedule.exponential("50 millis"),
 					}),
 		)
+
+	// Postgres answers the COMMIT of an aborted transaction with ROLLBACK and no
+	// error. `@effect/sql-pg` checks for that; `@effect/sql-pglite` does not. Any
+	// statement in one is refused with 25P02.
+	const refuseAborted = Effect.catch(Effect.asVoid(driver(raw.unsafe("SELECT 1"))), (cause) =>
+		Effect.fail(
+			new TransactionCommitFailed({
+				message: "COMMIT failed: a statement failed and its error was caught, so the server rolled the transaction back; run a statement that may fail in a nested transaction",
+				reason: reasonOf(cause),
+				sqlState: sqlStateOf(cause),
+				cause,
+			}),
+		),
+	)
 
 	const once = <A, E, R>(
 		body: Effect.Effect<A, E, R>,
@@ -712,12 +765,20 @@ export const fromSqlClient = <Functions extends string = string>(
 			const beginHook = capabilities.beginTransaction
 			const begin = depth === 0 && beginHook !== undefined ? beginHook(settings) : undefined
 			const setTransaction = depth === 0 && beginHook === undefined ? capabilities.setTransaction(settings) : undefined
-			const state: OpenState = { open: true, client: sql }
+			const enclosing = depth > 0 ? yield* openState : undefined
+			const server: ServerState = enclosing?.server ?? { rolledBack: undefined, failed: false }
+			// A savepoint in a transaction the server has ended would commit what it holds.
+			if (server.rolledBack !== undefined) return yield* server.rolledBack
+			const state: OpenState = { open: true, client: sql, server }
 			let bodyExit: Exit.Exit<unknown, unknown> | undefined
 
 			const inner = Effect.gen(function* () {
 				if (setTransaction !== undefined) yield* execute({ sql: setTransaction })
-				return yield* body
+				const value = yield* body
+				// The body caught the error, but nothing it wrote is left to commit.
+				if (server.rolledBack !== undefined) return yield* server.rolledBack
+				if (depth === 0 && server.failed && dialect.functions === "postgres") yield* refuseAborted
+				return value
 			}).pipe(
 				// The reference applies to every top-level transaction started while it
 				// is provided; clear it for the body, so a transaction on another client
@@ -744,7 +805,7 @@ export const fromSqlClient = <Functions extends string = string>(
 						)
 			const exit = yield* Effect.exit(transaction.pipe(Effect.ensuring(committed(state))))
 			if (Exit.isSuccess(exit)) return exit.value
-			return yield* restoreCause<E>(exit.cause, bodyExit, depth, begin)
+			return yield* restoreCause<E>(exit.cause, bodyExit, depth, begin, depth > 0 ? state.server.rolledBack : undefined)
 		}).pipe(
 			Effect.withSpan("effect_orm.transaction", {
 				// Semconv defines no transaction attributes, and `db.*` is reserved for it.
@@ -820,13 +881,22 @@ export const writeResultOf = (result: unknown, readKey: boolean, sql: string): E
  * own exit. Body defects were carried through as `BodyDefect`, so any other
  * defect that is a `SqlError` came from transaction control. `begin` is the
  * statement that started the transaction, when it was not the client's BEGIN.
+ * `deadlock` ended the transaction this savepoint was in: ROLLBACK TO SAVEPOINT
+ * then fails too, so the cause is the deadlock, or the body's own defect or
+ * interruption.
  */
 const restoreCause = <E>(
 	cause: Cause.Cause<unknown>,
 	bodyExit: Exit.Exit<unknown, unknown> | undefined,
 	depth: number,
 	begin: string | undefined,
+	deadlock: DatabaseError | undefined,
 ): Effect.Effect<never, E | DatabaseError | TransactionCommitFailed | TransactionRollbackFailed> => {
+	if (deadlock !== undefined && !Cause.hasInterrupts(cause)) {
+		return bodyExit !== undefined && Exit.isFailure(bodyExit) && (Cause.hasDies(bodyExit.cause) || Cause.hasInterrupts(bodyExit.cause))
+			? Effect.failCause(bodyExit.cause as Cause.Cause<E>)
+			: Effect.fail(deadlock)
+	}
 	const failure = Cause.findError(cause)
 	if (failure._tag === "Success" && failure.success instanceof BodyDefect) {
 		return Effect.failCause(failure.success.cause as Cause.Cause<E>)

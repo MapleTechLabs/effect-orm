@@ -8,7 +8,7 @@
 
 import { Effect, Option, Semaphore } from "effect"
 import { compileCH, type CompiledQueryDecodeError } from "../ch/compile"
-import { QueryBuilderDefect, type QueryBuilderError } from "../ch/errors"
+import { QueryBuilderDefect, QueryBuilderError } from "../ch/errors"
 import { and, lit, makeCond, makeExpr, not, type Condition, type Expr, type ParamsIn } from "../ch/expr"
 import { builtins } from "../ch/functions/builtin"
 import { from, type ColumnAccessor, type CHQuery } from "../ch/query"
@@ -21,7 +21,7 @@ import { fail } from "../ch/failure"
 import { known, raw } from "../sql/sql-fragment"
 import { Database, TransactionOpen, type DatabaseApi } from "./database"
 import type { DatabaseError } from "./errors"
-import { chunks, keyBatches, keyIn, matchRows } from "./key-list"
+import { chunks, isRounded, keyIn, MAX_KEYS, readKeyed, spellingOf } from "./key-list"
 
 type AnyTable = Table<string, any, any, any>
 
@@ -42,8 +42,9 @@ export type KeyColumn<T> = {
 
 /**
  * A relation from one table to another: rows of `target` whose `to` column
- * equals this row's `from` column. `"one"` loads the first such row or `null`,
- * `"many"` loads all of them.
+ * equals this row's `from` column. When both tables declare a tenant column,
+ * the tenants must be equal too, unless the relation is `crossTenant`. `"one"`
+ * loads the first such row or `null`, `"many"` loads all of them.
  */
 export interface Relation<
 	Kind extends "one" | "many" = "one" | "many",
@@ -56,17 +57,19 @@ export interface Relation<
 	readonly target: Target
 	readonly from: From
 	readonly to: To
+	/** Rows of `target` in any tenant match, not only those in this row's own. */
+	readonly crossTenant?: boolean
 }
 
 /** What the `defineRelations` callback gets: `r.one` and `r.many`, checked against the tables. */
 export interface RelationBuilder<Tables extends RelationTables> {
 	readonly one: <const Target extends keyof Tables & string, const From extends string, const To extends KeyColumn<Tables[Target]>>(
 		target: Target,
-		on: { readonly from: From; readonly to: To },
+		on: { readonly from: From; readonly to: To; readonly crossTenant?: boolean },
 	) => Relation<"one", Target, From, To>
 	readonly many: <const Target extends keyof Tables & string, const From extends string, const To extends KeyColumn<Tables[Target]>>(
 		target: Target,
-		on: { readonly from: From; readonly to: To },
+		on: { readonly from: From; readonly to: To; readonly crossTenant?: boolean },
 	) => Relation<"many", Target, From, To>
 }
 
@@ -117,12 +120,13 @@ export const defineRelations = <const Tables extends RelationTables, const R ext
 ): RelationalSchema<Tables, R> => {
 	const relation =
 		(kind: "one" | "many") =>
-		(target: string, on: { readonly from: string; readonly to: string }): Relation => ({
+		(target: string, on: { readonly from: string; readonly to: string; readonly crossTenant?: boolean }): Relation => ({
 			_tag: "Relation",
 			kind,
 			target,
 			from: on.from,
 			to: on.to,
+			...(on.crossTenant === true ? { crossTenant: true } : {}),
 		})
 	const relations = build({ one: relation("one"), many: relation("many") } as unknown as RelationBuilder<Tables>)
 	return Object.fromEntries(
@@ -178,6 +182,10 @@ export type Related<Tables extends RelationTables, R, K extends keyof Tables & s
 	readonly [N in keyof RelationsOf<R, K> & string]: RelationFilter<Tables, R, TargetOf<R, K, N> & keyof Tables & string>
 }
 
+/** Whether a row's related rows must be in its own tenant. */
+const sharesTenant = (parent: AnyTable, target: AnyTable, relation: Relation): boolean =>
+	relation.crossTenant !== true && parent.tenantColumn !== undefined && target.tenantColumn !== undefined
+
 const aggregate = builtins("portable", "aggregate")
 /** `count(*)` is the same in every dialect; a driver sends it as a number, a string or a bigint. */
 const countType = custom("Int64", PgNumber)
@@ -219,8 +227,7 @@ const relatedOf = (
 			const outerName: string = outerFrom.columnName
 			if (!outerName.endsWith(`.${relation.from}`)) return [name, unqualified(key, name)]
 			const alias = `${outerName.slice(0, outerName.length - relation.from.length - 1)}__${name}`
-			const outerTenant =
-				parent.tenantColumn !== undefined && target.tenantColumn !== undefined ? $[parent.tenantColumn] : undefined
+			const outerTenant = sharesTenant(parent, target, relation) ? $[parent.tenantColumn!] : undefined
 			const outerTenantColumn = outerTenant === undefined ? undefined : tenantColumnOf(outerTenant)
 			const inner = (
 				where: (($: any, r: any) => ReadonlyArray<Condition | undefined>) | undefined,
@@ -365,56 +372,153 @@ const levelQuery = (
 	return crossTenant ? query.crossTenant() : query
 }
 
+/** The keys of some parent rows, and the tenants of those rows where the relation compares them. */
+interface Match {
+	readonly keys: ReadonlyArray<unknown>
+	readonly tenants: ReadonlyArray<unknown> | undefined
+}
+
 /**
- * The key match of a nested level, `<to> IN (<keys>)`. The child level keeps
+ * The conditions of a nested level, `<to> IN (<keys>)`. The child level keeps
  * the tenant its parents were read for: when the parent rows all carry one
  * tenant, the child query pins its own tenant column to it, so its scope is
  * proved like any other query's.
  */
-const keyMatch = (parent: AnyTable, target: AnyTable, relation: Relation, rows: ReadonlyArray<Row>, keys: ReadonlyArray<unknown>) => {
-	const tenants =
-		parent.tenantColumn !== undefined && target.tenantColumn !== undefined
-			? distinct(rows.map((row) => row[parent.tenantColumn!]))
-			: []
-	const tenantColumn = target.tenantColumn
-	return ($: any): ReadonlyArray<Condition | undefined> => [
+const matchIn =
+	(target: AnyTable, relation: Relation, { keys, tenants }: Match) =>
+	($: any): ReadonlyArray<Condition | undefined> => [
 		keyIn($[relation.to], keys),
-		tenantColumn !== undefined && tenants.length === 1 ? $[tenantColumn].eq(tenants[0]) : undefined,
+		tenants === undefined
+			? undefined
+			: tenants.length === 1
+				? $[target.tenantColumn!].eq(tenants[0])
+				: $[target.tenantColumn!].in_(...tenants),
 	]
+
+/** Rows read for a level, and `group`, which hands `values`, one for each of them, to the parent row it belongs to. */
+interface Matched<A> {
+	readonly found: ReadonlyArray<A>
+	readonly group: <B>(values: ReadonlyArray<B>) => (row: Row) => ReadonlyArray<B>
+}
+
+// The whole type name, in ClickHouse's wrappers or not: a domain `realm_id` is no float.
+const FLOAT_TYPE = /^(?:(?:LowCardinality|Nullable)\(|SimpleAggregateFunction\(\w+, *)*(?:B?Float(?:16|32|64)|float[48]?|real|double(?: precision)?)(?:\(\d+(?:, *\d+)?\))?(?: unsigned)?\)*$/i
+
+/** A float column holds just what JavaScript does, so 1e20 in it is not rounded. */
+const isFloat = (table: AnyTable, column: string): boolean => FLOAT_TYPE.test((table.columns as ColumnDefs)[column]?.sql ?? "")
+
+/** A tenant as it is compared here: a whole number is one value, whether its column reads it as a number or a bigint. */
+const tenantKey = (tenant: unknown): unknown => {
+	const number = typeof tenant === "bigint" ? Number(tenant) : undefined
+	return Number.isSafeInteger(number) ? number : tenant
 }
 
 /**
- * The most keys in one statement of a dialect without a bound-value limit. The
- * keys are passed as arguments (`in_(...keys)`), and a call with some 100,000
- * of them overflows the stack.
+ * Read the rows related to `rows`. Two tenants may use the same key, so when
+ * the parents carry several, each row read is matched on tenant and key. Where
+ * the database could call two tenants equal that JavaScript tells apart, a
+ * statement for one tenant says which rows are its own. `keysFor` reads the
+ * keys alone, as `key`, of the rows that `queryFor` reads.
  */
-const MAX_KEYS = 50_000
-
-/**
- * Run `queryFor` over `keys`, split so each statement fits the dialect's
- * bound-value limit (D1: 100) next to the level's other bindings. Each key
- * lands in one batch, so the rows of one parent and their order are kept.
- */
-const runBatched = <A>(
+const readRelated = <A extends Row>(
 	db: DatabaseApi,
-	keys: ReadonlyArray<unknown>,
-	queryFor: (batch: ReadonlyArray<unknown>) => CHQuery<any, any, any, any>,
-): Effect.Effect<ReadonlyArray<A>, FindError> =>
+	parent: AnyTable,
+	target: AnyTable,
+	relation: Relation,
+	rows: ReadonlyArray<Row>,
+	columns: { readonly key: string; readonly tenant: string },
+	queryFor: (match: Match) => CHQuery<any, any, any, any>,
+	keysFor: (match: Match) => CHQuery<any, any, any, any>,
+): Effect.Effect<Matched<A>, FindError> =>
 	Effect.gen(function* () {
-		const limit = db.dialect.params._tag === "bind" ? db.dialect.params.maxParameters : undefined
-		let batches: ReadonlyArray<ReadonlyArray<unknown>> = limit === undefined ? chunks(keys, MAX_KEYS) : [keys]
-		if (limit !== undefined && keys.length > 1) {
-			const one = yield* compileCH(queryFor(keys.slice(0, 1)) as any, undefined, { dialect: db.dialect })
-			const size = Math.max(1, limit - (one.parameters.length - 1))
-			const compile = (batch: ReadonlyArray<unknown>) => compileCH(queryFor(batch) as any, undefined, { dialect: db.dialect })
-			if (keys.length > size) batches = (yield* keyBatches(db.dialect, keys, size, compile)) ?? chunks(keys, size)
+		const shares = sharesTenant(parent, target, relation)
+		for (const column of shares ? [relation.from, parent.tenantColumn!] : [relation.from]) {
+			if (!isFloat(parent, column) && rows.some((row) => isRounded(row[column]))) {
+				return yield* new QueryBuilderError({
+					code: "InvalidArguments",
+					message: `findMany: "${column}" of ${parent.name} holds a whole number past 2^53, which a JavaScript number rounds, so related rows could be another row's. Declare the column with a type that decodes to a bigint`,
+				})
+			}
 		}
-		const out: Array<A> = []
-		for (const batch of batches) {
-			// One at a time: `push(...rows)` overflows the stack on a large result.
-			for (const row of (yield* db.run(queryFor(batch) as never)) as ReadonlyArray<A>) out.push(row)
+		const tenantOf = (row: Row) => (shares ? tenantKey(row[parent.tenantColumn!] ?? null) : undefined)
+		const found: Array<A> = []
+		const owners: Array<{ readonly tenant: unknown; readonly keys: ReadonlyArray<unknown> }> = []
+		const add = (row: A, tenant: unknown, keys: ReadonlyArray<unknown>) => void (found.push(row), owners.push({ tenant, keys }))
+		// NULL equals no tenant, so a parent without one has no related rows.
+		const byTenant = new Map<unknown, Array<Row>>()
+		for (const row of rows) {
+			const tenant = tenantOf(row)
+			if (tenant === null || row[relation.from] == null) continue
+			const own = byTenant.get(tenant)
+			if (own === undefined) byTenant.set(tenant, [row])
+			else own.push(row)
 		}
-		return out
+		const read = (tenants: ReadonlyArray<unknown>) => {
+			const pin = shares ? tenants.map((tenant) => byTenant.get(tenant)![0]![parent.tenantColumn!]) : undefined
+			return readKeyed<A>(
+				db,
+				distinct(tenants.flatMap((tenant) => byTenant.get(tenant)!.map((row) => row[relation.from]))),
+				{ queryFor: (keys) => queryFor({ keys, tenants: pin }), key: columns.key },
+				{ queryFor: (keys) => keysFor({ keys, tenants: pin }), key: "key" },
+			)
+		}
+		const readAlone = Effect.fnUntraced(function* (tenant: unknown) {
+			for (const [row, keys] of yield* read([tenant])) add(row, tenant, keys)
+		})
+		const bySpelling = new Map<unknown, Array<unknown>>()
+		const alone: Array<unknown> = []
+		for (const tenant of byTenant.keys()) {
+			const spelling = shares ? spellingOf(tenant) : "all"
+			const same = bySpelling.get(spelling)
+			if (shares && spelling === undefined) alone.push(tenant)
+			else if (same === undefined) bySpelling.set(spelling, [tenant])
+			else same.push(tenant)
+		}
+		const together: Array<unknown> = []
+		for (const same of bySpelling.values()) (same.length === 1 ? together : alone).push(...same)
+		if (together.length === 1) alone.push(together.pop())
+		if (together.length > 0) {
+			// Half of the values a statement can bind are for tenants, the rest for keys.
+			const limit = db.dialect.params._tag === "bind" ? db.dialect.params.maxParameters : undefined
+			let size = MAX_KEYS
+			if (limit !== undefined) {
+				const first = byTenant.get(together[0])![0]!
+				const one = queryFor({ keys: [first[relation.from]], tenants: [first[parent.tenantColumn!]] })
+				const { parameters } = yield* compileCH(one as any, undefined, { dialect: db.dialect })
+				size = Math.max(1, Math.floor((limit - (parameters.length - 2)) / 2))
+			}
+			for (const part of chunks(together, size)) {
+				const children = yield* read(part)
+				const own = new Set(part)
+				const unclear = new Set<unknown>()
+				for (const [row] of part.length === 1 ? [] : children) {
+					const tenant = tenantKey(row[columns.tenant])
+					if (own.has(tenant)) continue
+					const like = bySpelling.get(spellingOf(tenant))?.[0]
+					for (const each of own.has(like) ? [like] : part) unclear.add(each)
+				}
+				for (const [row, keys] of children) {
+					const tenant = part.length === 1 ? part[0] : tenantKey(row[columns.tenant])
+					if (own.has(tenant) && !unclear.has(tenant)) add(row, tenant, keys)
+				}
+				for (const tenant of unclear) yield* readAlone(tenant)
+			}
+		}
+		for (const tenant of alone) yield* readAlone(tenant)
+		const group = <B>(values: ReadonlyArray<B>) => {
+			const groups = new Map<unknown, Map<unknown, Array<B>>>()
+			owners.forEach(({ tenant, keys }, index) => {
+				let byKey = groups.get(tenant)
+				if (byKey === undefined) groups.set(tenant, (byKey = new Map()))
+				for (const key of keys) {
+					const own = byKey.get(key)
+					if (own === undefined) byKey.set(key, [values[index]!])
+					else own.push(values[index]!)
+				}
+			})
+			return (row: Row): ReadonlyArray<B> => groups.get(tenantOf(row))?.get(row[relation.from]) ?? []
+		}
+		return { found, group }
 	})
 
 const relationOf = (relations: Relations, key: string, name: string): Effect.Effect<Relation> => {
@@ -471,46 +575,55 @@ const attach = (
 		const db = yield* Database
 		const parent = tables[key]!
 		const open = yield* Effect.serviceOption(TransactionOpen)
-		const loaded: Record<string, (key: unknown) => Array<Row>> = {}
+		// `SELECT <to> …`: the same rows as a level reads, and `count(*)` of them for `_count`.
+		const keysOf = (relation: Relation, where: LevelWhere | undefined, match: Match, counts: boolean) => {
+			const target = tables[relation.target]!
+			const perTenant = match.tenants !== undefined && match.tenants.length > 1
+			const query: CHQuery<any, any, any, any> = from(target as Table<string, ColumnDefs>)
+				.select(($: any) => ({
+					key: $[relation.to],
+					...(counts && perTenant ? { tenant: $[target.tenantColumn!] } : {}),
+					...(counts ? { n: countAll() } : {}),
+				}))
+				.where(($: any) => [...matchIn(target, relation, match)($), ...(where?.($, relatedOf(tables, relations, relation.target, $)) ?? [])])
+			const grouped = counts ? query.groupBy(...((perTenant ? ["key", "tenant"] : ["key"]) as Array<never>)) : query
+			return crossTenant || relation.crossTenant === true ? grouped.crossTenant() : grouped
+		}
+		const loaded: Record<string, (row: Row) => ReadonlyArray<Row>> = {}
 		const load = Effect.fnUntraced(function* (name: string, spec: true | Level | undefined) {
 			const relation = yield* relationOf(relations, key, name)
 			const target = tables[relation.target]!
 			const nested: Level = spec === true ? {} : (spec as Level)
-			const keys = distinct(rows.map((row) => row[relation.from]))
-			if (keys.length === 0) {
-				loaded[name] = () => []
-				return
-			}
-			const read = (keys: ReadonlyArray<unknown>) =>
-				runBatched<Row>(db, keys, (batch) =>
-					levelQuery(tables, relations, relation.target, nested, keyMatch(parent, target, relation, rows, batch), crossTenant),
-				)
-			const matched = yield* matchRows(keys, yield* read(keys), (row) => row[relation.to], (key) => read([key]))
-			const children = yield* attach(tables, relations, relation.target, matched.rows, nested, crossTenant)
-			loaded[name] = (key) => matched.indexesOf(key).map((index) => children[index]!)
+			const { found, group } = yield* readRelated<Row>(
+				db,
+				parent,
+				target,
+				relation,
+				rows,
+				{ key: relation.to, tenant: target.tenantColumn! },
+				(match) => levelQuery(tables, relations, relation.target, nested, matchIn(target, relation, match), crossTenant || relation.crossTenant === true),
+				(match) => keysOf(relation, nested.where, match, false),
+			)
+			loaded[name] = group(found.length === 0 ? [] : yield* attach(tables, relations, relation.target, found, nested, crossTenant))
 		})
-		const counts: Record<string, Map<unknown, number>> = {}
+		const counts: Record<string, (row: Row) => ReadonlyArray<number>> = {}
 		const count = Effect.fnUntraced(function* (name: string, spec: true | { readonly where?: LevelWhere } | undefined) {
 			const relation = yield* relationOf(relations, key, name)
 			const target = tables[relation.target]!
 			const where = spec === true ? undefined : spec!.where
-			const keys = distinct(rows.map((row) => row[relation.from]))
-			const byKey = new Map<unknown, number>()
-			if (keys.length > 0) {
-				// `SELECT <to>, count(*) … WHERE <to> IN (<keys>) GROUP BY <to>`: the
-				// same key match and tenant pin as a loaded level.
-				const read = (keys: ReadonlyArray<unknown>) => runBatched<{ key: unknown; n: number }>(db, keys, (batch) => {
-					const match = keyMatch(parent, target, relation, rows, batch)
-					const query: CHQuery<any, any, any, any> = from(target as Table<string, ColumnDefs>)
-						.select(($: any) => ({ key: $[relation.to], n: countAll() }))
-						.where(($: any) => [...match($), ...(where?.($, relatedOf(tables, relations, relation.target, $)) ?? [])])
-						.groupBy("key" as never)
-					return crossTenant ? query.crossTenant() : query
-				})
-				const matched = yield* matchRows(keys, yield* read(keys), (row) => row.key, (key) => read([key]))
-				for (const key of keys) byKey.set(key, matched.indexesOf(key).reduce((n, index) => n + matched.rows[index]!.n, 0))
-			}
-			counts[name] = byKey
+			// `SELECT <to>, count(*) … WHERE <to> IN (<keys>) GROUP BY <to>`: the same
+			// key match and tenant pin as a loaded level, and per tenant when it has several.
+			const { found, group } = yield* readRelated<{ key: unknown; tenant?: unknown; n: number }>(
+				db,
+				parent,
+				target,
+				relation,
+				rows,
+				{ key: "key", tenant: "tenant" },
+				(match) => keysOf(relation, where, match, true),
+				(match) => keysOf(relation, where, match, false),
+			)
+			counts[name] = group(found.map((row) => row.n))
 		})
 		yield* runLoads(db, Option.isSome(open), [
 			...names.map(([name, spec]) => load(name, spec as true | Level)),
@@ -520,12 +633,13 @@ const attach = (
 			const out: Row = { ...row }
 			for (const [name] of names) {
 				const relation = relations[key]![name]!
-				const group = loaded[name]!(row[relation.from])
+				const group = loaded[name]!(row)
 				out[name] = relation.kind === "many" ? group : (group[0] ?? null)
 			}
 			if (counted.length > 0) {
 				out._count = Object.fromEntries(
-					counted.map(([name]) => [name, counts[name]!.get(row[relations[key]![name]!.from]) ?? 0]),
+					// A key can equal several groups, as the number 1 equals the texts `1` and `01`.
+					counted.map(([name]) => [name, counts[name]!(row).reduce((sum, n) => sum + n, 0)]),
 				)
 			}
 			return out

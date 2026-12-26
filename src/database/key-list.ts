@@ -5,7 +5,10 @@
 // one round trip after another. There, a long list goes as one bound JSON array
 // that `json_each` reads back, which the column's index serves like a list.
 
-import { Effect, MutableHashMap, Option, Result, Schema } from "effect"
+import { Effect, MutableHashMap, MutableHashSet, Option, Result, Schema } from "effect"
+import { compileCH, type CompiledQueryDecodeError } from "../ch/compile"
+import type { QueryBuilderError } from "../ch/errors"
+import type { CHQuery } from "../ch/query"
 import { columnTypeOf, makeCond, type Condition } from "../ch/expr"
 import type { Dialect } from "../ch/dialect"
 import { encodeLiteral } from "../ch/literal"
@@ -13,6 +16,8 @@ import { tenantColumnOf } from "../ch/tenant"
 import type { CHType } from "../ch/types"
 import { compile, known } from "../sql/sql-fragment"
 import { activeSqlSyntax } from "../sql/sql-syntax"
+import type { DatabaseApi } from "./database"
+import type { DatabaseError } from "./errors"
 
 /** A list up to this long is written `IN (?, …)`, as every other `in_`. */
 const MAX_LISTED = 100
@@ -71,7 +76,7 @@ export const chunks = <A>(values: ReadonlyArray<A>, size: number): Array<Readonl
  * it, split to `size`.
  * `undefined` for a dialect that takes only lists.
  */
-export const keyBatches = (
+const keyBatches = (
 	dialect: Dialect,
 	keys: ReadonlyArray<unknown>,
 	size: number,
@@ -90,132 +95,218 @@ export const keyBatches = (
 		return [...out, ...chunks(listed, size)]
 	})
 
-// Letters a collation can compare equal to others and NFKD does not take apart.
-const FOLDED: Readonly<Record<string, string>> = { ß: "ss", æ: "ae", œ: "oe", ø: "o", đ: "d", ð: "d", ł: "l", þ: "th", ı: "i" }
+/** A whole number past 2^53. Two database values can round to it, so it does not say which row it came from. */
+export const isRounded = (value: unknown): boolean => typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)
 
 /**
- * What every spelling of one key has in common: case, accents, compatibility
- * forms, trailing spaces and a decimal's trailing zeros do not count, and a
- * bigint is its number's text. Coarser than the database's own equality, so it
- * only proposes a match.
+ * What the spellings of one ASCII value share: letter case, trailing spaces, the
+ * zeros around a decimal and the punctuation of a uuid do not count. Values that
+ * share it may be equal to the database. `undefined` for a value that may equal
+ * others in ways not known here: a collation can take `ß` for `s` or for `ss`.
  */
-const fold = (key: unknown): string | undefined => {
-	if (typeof key === "number" || typeof key === "bigint") return String(key)
-	if (typeof key !== "string") return undefined
-	const text = key.toLowerCase().trimEnd()
-	if (/^-?\d+\.\d+$/.test(text)) return text.replace(/\.?0+$/, "")
-	return /^[\0-\x7f]*$/.test(text)
-		? text
-		: text
-				.normalize("NFKD")
-				.replace(/\p{M}/gu, "")
-				.replace(/[ßæœøđðłþı]/g, (letter) => FOLDED[letter]!)
-				.trimEnd()
-}
-
-/** How two keys that fold alike differ, when it is in one way only. */
-const differenceOf = (a: unknown, b: unknown): string | undefined => {
-	if (typeof a !== "string" || typeof b !== "string") return undefined
-	if (a.trimEnd() === b.trimEnd()) return "space"
-	if (a.toLowerCase() === b.toLowerCase()) return "case"
-	if (a.normalize("NFC") === b.normalize("NFC")) return "form"
-	return /^-?[\d.]+$/.test(a) && /^-?[\d.]+$/.test(b) ? "zeros" : undefined
-}
-
-/** Indexes by key: primitives in a `Map`, which is faster, and the rest (a `DateTime`) by `Equal`. */
-const indexesByKey = (keys: ReadonlyArray<unknown>) => {
-	const primitives = new Map<unknown, Array<number>>()
-	const others = MutableHashMap.empty<unknown, Array<number>>()
-	const isOther = (key: unknown) => typeof key === "object" && key !== null
-	const set = (key: unknown, indexes: Array<number>): void => void (isOther(key) ? MutableHashMap.set(others, key, indexes) : primitives.set(key, indexes))
-	for (const key of keys) set(key, [])
-	return {
-		primitives,
-		set,
-		get: (key: unknown): Array<number> | undefined => (isOther(key) ? Option.getOrUndefined(MutableHashMap.get(others, key)) : primitives.get(key)),
+export const spellingOf = (value: unknown): string | undefined => {
+	if (typeof value !== "string") return typeof value === "object" || isRounded(value) ? undefined : String(value)
+	if (!/^[ -~]*$/.test(value)) return undefined
+	const text = value.trimEnd().toLowerCase()
+	if (/^[+-]?\d+(\.\d+)?$/.test(text)) {
+		const whole = text.replace(/^\+/, "").replace(/^(-?)0+(?=\d)/, "$1")
+		return whole.includes(".") ? whole.replace(/\.?0+$/, "") : whole
 	}
+	const digits = text.length < 32 ? text : text.replace(/[{}-]/g, "")
+	return /^[0-9a-f]{32}$/.test(digits) ? digits : text
 }
 
-/** The rows a batch read, and which of them belong to each key, by index. */
-export interface KeyedRows<Row> {
-	readonly rows: ReadonlyArray<Row>
-	readonly indexesOf: (key: unknown) => ReadonlyArray<number>
+/** A decimal digit of any script as `0` to `9`. Unicode keeps the ten of a script next to each other. */
+const digitOf = (digit: string): string => {
+	const code = digit.codePointAt(0)!
+	let value = 0
+	while (value < 9 && /\p{Nd}/u.test(String.fromCodePoint(code - value - 1))) value++
+	return String(value)
 }
 
 /**
- * Give the `rows` of `column IN (keys)` back to their keys as the database
- * matched them. It can match a key to a value JavaScript tells apart: a
- * case-insensitive collation (MySQL's default, SQLite's NOCASE), `citext`, or a
- * uuid written in capitals.
- *
- * A row whose value is no key belongs to the one key that folds like it. Where
- * several keys fold alike, each may match the others' rows, so `read` asks the
- * database for those alone, and `rows` are then those reads' too. Once it has
- * told two spellings apart, keys that differ in the same way are not asked, so
- * a case-sensitive column takes one more statement, not one per key.
+ * Coarser than the collations known here, to compare text with characters other
+ * than ASCII: `ü` is `u`, `y` or `ue`, depending on the collation, so these are
+ * all one. It only says which keys go in statements of their own.
  */
-export const matchRows = <Row, E, R>(
+const coarse = (text: string): string =>
+	text
+		.normalize("NFKD")
+		.replace(/[\p{M}\p{Cc}\p{Cf}]/gu, "")
+		.toLowerCase()
+		.toUpperCase()
+		.toLowerCase()
+		.replace(/(?![0-9])\p{Nd}/gu, digitOf)
+		// Katakana to hiragana.
+		.replace(/[\u30a1-\u30f6]/g, (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60))
+		.replace(/[æœøđðłþħŧ]/g, (letter) => ({ æ: "a", œ: "o", ø: "o", đ: "d", ð: "d", ł: "l", þ: "th", ħ: "h", ŧ: "t" })[letter]!)
+		// Older MySQL collations call all characters past U+FFFF equal.
+		.replace(/[\u{10000}-\u{10ffff}]/gu, "\ufffd")
+		.replace(/y/g, "u")
+		.replace(/([aou])e/g, "$1")
+		.replace(/(\p{L})\1+/gu, "$1")
+		.trimEnd()
+
+/**
+ * `keys` in lists in which the database should call no two equal, so that a row
+ * found under one key of a list is not missing under another. One list, in the
+ * same order, when no two keys are alike.
+ */
+const apart = (keys: ReadonlyArray<unknown>): ReadonlyArray<ReadonlyArray<unknown>> => {
+	if (!keys.some((key) => typeof key === "string")) return [keys]
+	const spellings = keys.map(spellingOf)
+	const onlyAscii = !keys.some((key, i) => typeof key === "string" && spellings[i] === undefined)
+	const lists: Array<{ readonly keys: Array<unknown>; readonly taken: Set<string> }> = []
+	keys.forEach((key, i) => {
+		const spelling = spellings[i]
+		const like = onlyAscii || typeof key !== "string" ? "" : coarse(key)
+		// Two ASCII keys are compared by spelling, any other two coarsely.
+		const [own, others] =
+			typeof key !== "string" && spelling === undefined
+				? [[], []]
+				: spelling === undefined
+					? [[`other ${like}`], [`other ${like}`, `ascii ${like}`]]
+					: onlyAscii
+						? [[spelling], [spelling]]
+						: [[`= ${spelling}`, `ascii ${like}`], [`= ${spelling}`, `other ${like}`]]
+		let list = lists.find(({ taken }) => !others.some((name) => taken.has(name)))
+		if (list === undefined) lists.push((list = { keys: [], taken: new Set() }))
+		list.keys.push(key)
+		for (const name of own) list.taken.add(name)
+	})
+	return lists.map((list) => list.keys)
+}
+
+/**
+ * Which of `keys` the database matched each of `values` to, all read by one
+ * `IN (keys)`. An equal value is its key's, and so is one that differs in
+ * spelling only. For any other, `read` asks the database which values it finds
+ * for one half of the keys and for the other, then for halves of those: two
+ * statements for each halving, whatever the number of values.
+ */
+const matchKeys = <E, R>(
 	keys: ReadonlyArray<unknown>,
-	rows: ReadonlyArray<Row>,
-	valueOf: (row: Row) => unknown,
-	read: (key: unknown) => Effect.Effect<ReadonlyArray<Row>, E, R>,
-): Effect.Effect<KeyedRows<Row>, E, R> =>
+	values: ReadonlyArray<unknown>,
+	read: (keys: ReadonlyArray<unknown>) => Effect.Effect<MutableHashSet.MutableHashSet<unknown>, E, R>,
+	/** Some of `keys` may be equal to the database, so an equal value may be another key's too. */
+	askAll = false,
+): Effect.Effect<(value: unknown) => ReadonlyArray<unknown>, E, R> =>
 	Effect.gen(function* () {
-		const byKey = indexesByKey(keys)
-		const indexesOf = (key: unknown): ReadonlyArray<number> => byKey.get(key) ?? []
-		const inexact = rows.some((row) => {
-			const value = valueOf(row)
-			return byKey.get(value) === undefined && fold(value) !== undefined
-		})
-		const spellings = new Map<string, Array<unknown>>()
-		// Numbers have one spelling, so they are folded only for a row that no key equals.
-		if (inexact || keys.some((key) => typeof key === "string")) {
-			for (const key of byKey.primitives.keys()) {
-				const folded = fold(key)
-				if (folded === undefined) continue
-				const same = spellings.get(folded)
-				if (same === undefined) spellings.set(folded, [key])
-				else same.push(key)
+		if (keys.length === 1) return () => keys
+		const owners = MutableHashMap.empty<unknown, ReadonlyArray<unknown>>()
+		if (!askAll) for (const key of keys) MutableHashMap.set(owners, key, [key])
+		const ownersOf = (value: unknown) => Option.getOrElse(MutableHashMap.get(owners, value), (): ReadonlyArray<unknown> => [])
+		const foreign = MutableHashSet.empty<unknown>()
+		for (const value of values) if (!MutableHashMap.has(owners, value)) MutableHashSet.add(foreign, value)
+		if (MutableHashSet.size(foreign) === 0) return ownersOf
+
+		const bySpelling = new Map(keys.map((key) => [spellingOf(key), key]))
+		// A collation that ignores punctuation calls `A-b` and `Ab` equal.
+		const lettersOf = (value: unknown) => String(value).toLowerCase().replace(/[^a-z0-9]/g, "")
+		const byLetters = new Map<string, Array<unknown>>()
+		for (const key of keys) {
+			const same = byLetters.get(lettersOf(key))
+			if (same === undefined) byLetters.set(lettersOf(key), [key])
+			else same.push(key)
+		}
+		type Range = readonly [start: number, end: number]
+		const asked: Array<{ readonly value: unknown; ranges: ReadonlyArray<Range>; several: boolean }> = []
+		for (const value of foreign) {
+			const spelling = spellingOf(value)
+			const key = spelling === undefined ? undefined : bySpelling.get(spelling)
+			if (!askAll && key !== undefined && (byLetters.get(lettersOf(value)) ?? []).every((like) => like === key)) MutableHashMap.set(owners, value, [key])
+			else asked.push({ value, ranges: [[0, keys.length]], several: false })
+		}
+		const middle = ([start, end]: Range) => Math.ceil((start + end) / 2)
+		const isOne = ([start, end]: Range) => end - start === 1
+		while (asked.some(({ ranges }) => !ranges.every(isOne))) {
+			const open = new Map(asked.flatMap(({ ranges }) => ranges.filter((range) => !isOne(range)).map((range) => [range[0], range] as const)))
+			const first = yield* read([...open.values()].flatMap((range) => keys.slice(range[0], middle(range))))
+			const second = yield* read([...open.values()].flatMap((range) => keys.slice(middle(range), range[1])))
+			for (const each of asked) {
+				const inFirst = MutableHashSet.has(first, each.value)
+				const inSecond = MutableHashSet.has(second, each.value)
+				each.ranges = each.ranges.flatMap((range): ReadonlyArray<Range> =>
+					isOne(range)
+						? [range]
+						: [...(inFirst ? [[range[0], middle(range)] as const] : []), ...(inSecond ? [[middle(range), range[1]] as const] : [])],
+				)
+				if (each.ranges.length > 1) each.several = true
 			}
 		}
-		// The values read, for each set of keys that fold alike, and whether one of them is no key.
-		const groups = new Map<ReadonlyArray<unknown>, { readonly values: Set<unknown>; foreign: boolean }>()
-		let unknown = false
-		rows.forEach((row, index) => {
-			const value = valueOf(row)
-			const exact = byKey.get(value)
-			exact?.push(index)
-			const folded = spellings.size === 0 ? undefined : fold(value)
-			if (folded === undefined) return
-			const same = spellings.get(folded)
-			if (same === undefined) unknown = true
-			else if (same.length > 1) {
-				let group = groups.get(same)
-				if (group === undefined) groups.set(same, (group = { values: new Set(), foreign: false }))
-				group.values.add(value)
-				if (exact === undefined) group.foreign = true
-			} else if (exact === undefined) byKey.get(same[0])!.push(index)
-		})
-		const all = [...rows]
-		const ask = Effect.fnUntraced(function* (key: unknown) {
-			const own: Array<number> = []
-			for (const row of yield* read(key)) own.push(all.push(row) - 1)
-			byKey.set(key, own)
-			return own
-		})
-		// The database matched a row to a key that does not even fold like it.
-		if (unknown) for (const [key, indexes] of [...byKey.primitives]) if (indexes.length === 0) yield* ask(key)
-		const toldApart = new Set<string | undefined>()
-		for (const [same, { values, foreign }] of groups) {
-			for (const key of same) {
-				const others = [...values].filter((value) => value !== key)
-				if (!foreign && others.every((value) => toldApart.has(differenceOf(key, value)))) continue
-				const found = new Set((yield* ask(key)).map((index) => valueOf(all[index]!)))
-				for (const value of others) {
-					const difference = differenceOf(key, value)
-					if (difference !== undefined && !found.has(value)) toldApart.add(difference)
-				}
+		// A value in several ranges was found for one of them, not for each: ask for each key alone.
+		const alone = new Map<unknown, MutableHashSet.MutableHashSet<unknown>>()
+		for (const { value, ranges, several } of asked) {
+			const own: Array<unknown> = []
+			for (const [start] of ranges) {
+				const key = keys[start]
+				if (several && !alone.has(key)) alone.set(key, yield* read([key]))
+				if (!several || MutableHashSet.has(alone.get(key)!, value)) own.push(key)
 			}
+			MutableHashMap.set(owners, value, own)
 		}
-		return { rows: all, indexesOf }
+		return ownersOf
+	})
+
+/**
+ * The most keys in one statement of a dialect without a bound-value limit. The
+ * keys are passed as arguments (`in_(...keys)`), and a call with some 100,000
+ * of them overflows the stack.
+ */
+export const MAX_KEYS = 50_000
+const MAX_LISTS = 8
+
+/** A query over some keys, and the output column that holds the key. */
+export interface KeyedQuery {
+	readonly queryFor: (keys: ReadonlyArray<unknown>) => CHQuery<any, any, any, any>
+	readonly key: string
+}
+
+type ReadError = DatabaseError | QueryBuilderError | CompiledQueryDecodeError
+
+/**
+ * Run `rows` over `keys`, split so each statement fits the dialect's
+ * bound-value limit (D1: 100) next to the query's other bindings. Each key
+ * lands in one statement, so its rows keep the query's order.
+ *
+ * Each row comes with the keys the database matched it to, which JavaScript may
+ * tell apart: a case-insensitive collation (MySQL's default, SQLite's NOCASE),
+ * `citext`, or a uuid written in capitals. `again` reads the same rows, and only
+ * needs their key; it runs when the rows alone do not say.
+ */
+export const readKeyed = <Row>(
+	db: DatabaseApi,
+	keys: ReadonlyArray<unknown>,
+	rows: KeyedQuery,
+	again: KeyedQuery,
+	params?: object,
+): Effect.Effect<ReadonlyArray<readonly [row: Row, keys: ReadonlyArray<unknown>]>, ReadError> =>
+	Effect.gen(function* () {
+		const limit = db.dialect.params._tag === "bind" ? db.dialect.params.maxParameters : undefined
+		const batched = Effect.fnUntraced(function* (list: ReadonlyArray<unknown>, { queryFor }: KeyedQuery) {
+			const compile = (batch: ReadonlyArray<unknown>) => compileCH(queryFor(batch) as never, params as never, { dialect: db.dialect })
+			if (limit === undefined) return chunks(list, MAX_KEYS)
+			if (list.length <= 1) return [list]
+			const one = yield* compile(list.slice(0, 1))
+			const size = Math.max(1, limit - (one.parameters.length - 1))
+			return list.length <= size ? [list] : ((yield* keyBatches(db.dialect, list, size, compile)) ?? chunks(list, size))
+		})
+		const run = (batch: ReadonlyArray<unknown>, { queryFor }: KeyedQuery) =>
+			db.run(queryFor(batch) as never, params as never) as Effect.Effect<ReadonlyArray<Record<string, unknown>>, ReadError>
+		const valuesOf = Effect.fnUntraced(function* (list: ReadonlyArray<unknown>) {
+			const found = MutableHashSet.empty<unknown>()
+			for (const batch of yield* batched(list, again)) for (const row of yield* run(batch, again)) MutableHashSet.add(found, row[again.key])
+			return found
+		})
+		const out: Array<readonly [Row, ReadonlyArray<unknown>]> = []
+		const lists = keys.length === 0 ? [] : apart(keys)
+		// Past this many lists, asking the database takes fewer statements.
+		const askAll = lists.length > MAX_LISTS
+		for (const list of askAll ? [keys] : lists)
+			for (const batch of yield* batched(list, rows)) {
+				const read = yield* run(batch, rows)
+				const ownersOf = yield* matchKeys(batch, read.map((row) => row[rows.key]), valuesOf, askAll)
+				for (const row of read) out.push([row as Row, ownersOf(row[rows.key])])
+			}
+		return out
 	})

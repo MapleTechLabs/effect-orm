@@ -13,8 +13,9 @@
 import { Effect, Option } from "effect"
 import { sha256Hex, type SchemaDialect } from "../schema/entities"
 import type { RenderOptions } from "../schema/render"
+import { errorCodeOf, innerError } from "../database/sql-error"
 import { MigrationDriver } from "./driver"
-import { MigrateHashMismatch, MigrateLeaseHeld, MigrateSourceError, MigrateStepChanged, MigrateStepFailed, MigrateStepUncertain, type MigrateError } from "./errors"
+import { MigrateHashMismatch, MigrateLeaseHeld, MigrateSourceError, MigrateStepChanged, MigrateStepFailed, MigrateStepUncertain, type MigrateError, type MigrateSqlError } from "./errors"
 import {
 	ensureLedger,
 	readApplied,
@@ -131,7 +132,7 @@ export const planSteps = (
 		const steps: Array<MigrationStep> = []
 		for (const [i, op] of file.ops.entries()) {
 			if (op.op !== "backfill") {
-				renderOp(op, render).forEach((sql, j) => steps.push({ id: `${i}.${j}`, sql }))
+				renderOp(op, render).forEach((sql, j) => steps.push({ id: `${i}.${j}`, sql, repeatable: true }))
 				continue
 			}
 			const [bounds] = yield* driver.query(renderBackfillBounds(op.backfill))
@@ -180,6 +181,31 @@ export const planMigration = (
 		return { name: migration.name, steps: planned }
 	})
 
+// Errors raised before a request could reach the server (Node's codes, and Bun's name for the first).
+const NEVER_SENT = new Set<unknown>(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "EAI_AGAIN"])
+
+/**
+ * Whether a failed statement is known not to have run: the server answered with
+ * an error, or never got the request. After a client timeout or a dropped
+ * connection the server may still be running it, or have finished it.
+ */
+const knownNotToHaveRun = (error: MigrateSqlError): boolean => {
+	let current: unknown = error
+	let answered = false
+	let labelled = false
+	for (let depth = 0; depth < 8 && typeof current === "object" && current !== null; depth++) {
+		// An aborted fetch: its numeric `code` is the DOM's, not the server's.
+		if (current instanceof DOMException) return false
+		if ("code" in current && NEVER_SENT.has(current.code)) return true
+		// With a text `reason` the error is from a layer of the application's own, where a
+		// number, there or further in, can be a gateway's status (504). ClickHouse's client keeps its code as a string.
+		if ("reason" in current && (typeof current.reason !== "object" || current.reason === null)) labelled = true
+		if ("code" in current && !(labelled && typeof current.code === "number") && errorCodeOf({ code: current.code }) !== undefined) answered = true
+		current = innerError(current)
+	}
+	return answered || /\bCode: \d+|DB::Exception/.test(error.message)
+}
+
 /**
  * Run one planned step and journal it. Takes no lease: an orchestrator calling this
  * directly must run one migration at a time itself.
@@ -191,16 +217,19 @@ export const applyStep = (migration: string, step: PlannedStep): Effect.Effect<v
 		// never written, the next run stops at this step instead of repeating it.
 		yield* recordStep(migration, step.id, step.sqlHash, "started")
 		yield* driver.execute(step.sql).pipe(
-			Effect.tapError(() => recordStep(migration, step.id, step.sqlHash, "failed").pipe(Effect.ignore)),
-			Effect.mapError(
-				(cause) =>
-					new MigrateStepFailed({
+			Effect.catch((cause) =>
+				Effect.gen(function* () {
+					// Left `started` otherwise, so the next run stops here instead of repeating it.
+					const rerun = step.repeatable === true || knownNotToHaveRun(cause)
+					if (rerun) yield* recordStep(migration, step.id, step.sqlHash, "failed").pipe(Effect.ignore)
+					return yield* new MigrateStepFailed({
 						migration,
 						step: step.id,
 						sql: step.sql,
-						message: `${migration} step ${step.id} failed: ${cause.message}`,
+						message: `${migration} step ${step.id} failed: ${cause.message}${rerun ? "" : ". The server did not answer, so the statement may still be running or have finished. Check the database, then record the outcome with resolveStep (effect-orm resolve)"}`,
 						cause,
-					}),
+					})
+				}),
 			),
 			Effect.withSpan("effect_orm.migrate.step", { attributes: { "effect_orm.migration.step": step.id } }),
 		)
