@@ -40,6 +40,23 @@ it("refuses to read or compare an int8 past 2^53, and reads the largest safe one
 	expect(Exit.isSuccess(safe) && safe.value.map((row) => [row.org, row.posts.map((post) => post.id)])).toEqual([[9007199254740991, [30]]])
 })
 
+it("refuses to write an int8 past 2^53, and stores nothing", async () => {
+	const { users } = tablesOf(PG.int8)
+	const insert = (org: number) => Db.run(PG.insertInto(users.table).values({ org, id: 9, name: "new" }))
+	const stored = Db.query({ sql: "SELECT org::text AS org FROM u WHERE id = 9" })
+	const [refused, before, after] = await run(
+		Effect.gen(function* () {
+			const exit = yield* Effect.exit(insert(2 ** 53))
+			const none = yield* stored
+			yield* insert(2 ** 53 - 1)
+			return [failure(exit), none, yield* stored] as const
+		}),
+	).then((exit) => (Exit.isSuccess(exit) ? exit.value : [failure(exit)]))
+	expect(refused).toMatch(/safe integer|within 2\^53/)
+	expect(before).toEqual([])
+	expect(after).toEqual([{ org: "9007199254740991" }])
+})
+
 it("refuses a relation from a rounded numeric tenant", async () => {
 	expect(failure(await run(Db.findMany(tablesOf(PG.numeric).users, { crossTenant: true, with: { posts: true } })))).toMatch(/past 2\^53/)
 })
