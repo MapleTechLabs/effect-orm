@@ -17,6 +17,9 @@ const url = process.env.EFFECT_ORM_MYSQL_URL
 const sqlite = () => SqliteClient.layer({ filename: ":memory:" })
 const mysql = (collation: string) =>
 	[`mysql ${collation}`, MySQL.mysqlDialect, () => MysqlClient.layer({ url: Redacted.make(url!) }), `VARCHAR(40) CHARACTER SET utf8mb4 COLLATE ${collation}`, url !== undefined] as const
+const mariadbUrl = process.env.EFFECT_ORM_MARIADB_URL
+const mariadb = (collation: string) =>
+	[`mariadb ${collation}`, MySQL.mariadbDialect, () => MysqlClient.layer({ url: Redacted.make(mariadbUrl!) }), `VARCHAR(40) CHARACTER SET utf8mb4 COLLATE ${collation}`, mariadbUrl !== undefined] as const
 const targets = [
 	["sqlite", SQLite.sqliteDialect, sqlite, "TEXT", true],
 	["sqlite nocase", SQLite.sqliteDialect, sqlite, "TEXT COLLATE NOCASE", true],
@@ -28,11 +31,14 @@ const targets = [
 	mysql("utf8mb4_german2_ci"),
 	mysql("utf8mb4_swedish_ci"),
 	mysql("utf8mb4_bin"),
+	mariadb("utf8mb4_uca1400_ai_ci"),
+	mariadb("utf8mb4_general_ci"),
+	mariadb("utf8mb4_bin"),
 ] as const
 
 const columnsOf = (name: string) => {
 	const parent = { id: "km_parents", child: "km_children" }
-	if (name.startsWith("mysql"))
+	if (name.startsWith("mysql") || name.startsWith("mariadb"))
 		return {
 			Parents: MySQL.table(parent.id, { org: MySQL.varchar(40), id: MySQL.int, k: MySQL.varchar(40) }, { tenantColumn: "org" }),
 			Children: MySQL.table(parent.child, { org: MySQL.varchar(40), id: MySQL.int, k: MySQL.varchar(40) }, { tenantColumn: "org" }),
