@@ -34,7 +34,7 @@ import {
 	type TransactionError,
 } from "./errors"
 import { isSqlTemplate, renderTemplate, type SqlTemplate } from "./sql"
-import { errorCodeOf, firstLine, isDeadlock, reasonOf, sqlStateOf, toDatabaseError } from "./sql-error"
+import { errorCodeOf, firstLine, lostToAnother, reasonOf, sqlStateOf, toDatabaseError } from "./sql-error"
 import { traceBatch, traceStatement, traceStream, type StatementObservation, type TraceOptions, type TracedStatement } from "./tracing"
 
 /** SQL and the values bound to its placeholders. A `CompiledQuery` is one. */
@@ -319,7 +319,7 @@ interface OpenState {
 // What the statements' errors say of the transaction on the server, which can
 // have ended it while the body goes on because it caught the error.
 interface ServerState {
-	/** MySQL's deadlock: the server rolled back the whole transaction, and what follows would commit on its own. */
+	/** MySQL's deadlock, or MariaDB's changed record: the server rolled back the whole transaction, and what follows would commit on its own. */
 	rolledBack: DatabaseError | undefined
 	/** A statement failed. Postgres then refuses to commit, unless a savepoint took the failure back. */
 	failed: boolean
@@ -337,10 +337,10 @@ class BodyDefect {
 
 const CONTENTION_STATES = new Set(["40001", "40P01"])
 
-/** A serialization failure or deadlock: safe to replay as a fresh transaction. */
+/** A serialization failure, a deadlock or MariaDB's changed record: safe to replay as a fresh transaction. */
 export const isContention = (error: unknown): boolean =>
 	(error instanceof DatabaseError || error instanceof TransactionCommitFailed) &&
-	(error.reason === "SerializationError" || isDeadlock(error) || (error.sqlState !== undefined && CONTENTION_STATES.has(error.sqlState)))
+	(error.reason === "SerializationError" || lostToAnother(error) || (error.sqlState !== undefined && CONTENTION_STATES.has(error.sqlState)))
 
 const settingsOf = (options: TransactionOptions): TransactionSettings => ({
 	isolationLevel: options.isolationLevel,
@@ -422,7 +422,7 @@ export const fromSqlClient = <Functions extends string = string>(
 			const error = toDatabaseError(statement)(cause)
 			if (state !== undefined) {
 				state.server.failed = true
-				if (dialect.functions === "mysql" && isDeadlock(error)) state.server.rolledBack ??= error
+				if (dialect.functions === "mysql" && lostToAnother(error)) state.server.rolledBack ??= error
 			}
 			return Effect.fail(error)
 		})

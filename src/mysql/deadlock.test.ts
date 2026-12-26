@@ -40,6 +40,7 @@ const relabelled = (acquirer: Effect.Effect<Connection, SqlError, any>) =>
 // mysql2's error for each number, and what a layer in between can wrap it in.
 const driverError = (errno: number, code: string, sqlState: string) => Object.assign(new Error(code), { errno, code, sqlState, sqlMessage: code })
 const deadlock = driverError(1213, "ER_LOCK_DEADLOCK", "40001")
+const recordChanged = driverError(1020, "ER_CHECKREAD", "HY000")
 const lockTimeout = driverError(1205, "ER_LOCK_WAIT_TIMEOUT", "HY000")
 
 describe("a deadlock the client does not name", () => {
@@ -68,11 +69,12 @@ describe("a deadlock the client does not name", () => {
 		["an error around it", new Error("query failed", { cause: deadlock })],
 		["an error whose reason is text", Object.assign(new Error("query failed"), { reason: "UnknownError", cause: deadlock })],
 		["one without a SQLSTATE", driverError(1213, "ER_LOCK_DEADLOCK", "")],
+		["MariaDB's changed record", recordChanged],
 	])("ends the transaction and is contention: %s", async (_, cause) => {
-		const { sent, error } = await run(cause)
+		const { sent, error } = await run(cause, MySQL.mariadbDialect)
 		expect(sent).not.toContain("after")
 		expect(sent).not.toContain("COMMIT")
-		expect(error).toMatchObject({ _tag: "@maple-dev/effect-orm/DatabaseError", errorCode: 1213 })
+		expect(error).toMatchObject({ _tag: "@maple-dev/effect-orm/DatabaseError", errorCode: cause === recordChanged ? 1020 : 1213 })
 		expect(Db.isContention(error)).toBe(true)
 	})
 
@@ -219,3 +221,59 @@ for (const [name, url, dialect] of servers) {
 		})
 	})
 }
+
+// Off by default on the MariaDB 11.4 of CI, on since 11.6.2.
+describe.skipIf(process.env.EFFECT_ORM_MARIADB_URL === undefined)("a row that changed after the snapshot on mariadb", () => {
+	const url = Redacted.make(process.env.EFFECT_ORM_MARIADB_URL ?? "")
+	const table = `record_changed_${process.pid}`
+
+	/** Log "before", write to a row another connection changed after the snapshot, catch that, log "after". */
+	const run = (transaction: (db: Db.DatabaseApi, sql: SqlClient.SqlClient, body: Effect.Effect<void, Db.DatabaseError>) => Effect.Effect<void, any>, caught: boolean) =>
+		Effect.gen(function* () {
+			const other = Db.fromSqlClient(yield* MysqlClient.make({ url }), { dialect: MySQL.mariadbDialect })
+			// One connection, so that the session setting holds for the transaction.
+			const sql = yield* MysqlClient.make({ url, maxConnections: 1 })
+			const db = Db.fromSqlClient(sql, { dialect: MySQL.mariadbDialect })
+			const drop = Effect.orDie(other.execute({ sql: `DROP TABLE IF EXISTS \`${table}\`` }))
+			yield* drop
+			return yield* Effect.gen(function* () {
+				yield* other.execute({ sql: `CREATE TABLE \`${table}\` (id INT PRIMARY KEY, what VARCHAR(20) NOT NULL)` })
+				yield* other.execute({ sql: `INSERT INTO \`${table}\` VALUES (1, 'row')` })
+				yield* db.execute({ sql: "SET SESSION innodb_snapshot_isolation = ON" })
+				let attempts = 0
+				let error: unknown
+				const body = Effect.gen(function* () {
+					attempts++
+					yield* db.query({ sql: `SELECT * FROM \`${table}\`` })
+					yield* db.execute({ sql: `INSERT INTO \`${table}\` VALUES (2, 'before')` })
+					if (attempts === 1) yield* other.execute({ sql: `UPDATE \`${table}\` SET what = 'changed' WHERE id = 1` })
+					const write = db.execute({ sql: `UPDATE \`${table}\` SET what = 'mine' WHERE id = 1` })
+					yield* caught ? Effect.catch(write, (failure) => Effect.sync(() => void (error = failure))) : write
+					yield* db.execute({ sql: `INSERT INTO \`${table}\` VALUES (3, 'after')` })
+				})
+				const exit = yield* Effect.exit(transaction(db, sql, body))
+				const rows = yield* other.query({ sql: `SELECT what FROM \`${table}\` ORDER BY id` })
+				return { attempts, error, failure: Exit.isFailure(exit) ? yield* Effect.flip(exit) : undefined, rows: rows.map((row) => row.what) }
+			}).pipe(Effect.ensuring(drop))
+		}).pipe(Effect.scoped, Effect.provide(Reactivity.layer), Effect.runPromise)
+
+	it("the server itself drops what the transaction wrote before, and keeps what follows", async () => {
+		const { error, failure, rows } = await run((_, sql, body) => sql.withTransaction(body), true)
+		expect(error).toMatchObject({ errorCode: 1020 })
+		expect(failure).toBeUndefined()
+		expect(rows).toEqual(["changed", "after"])
+	})
+
+	it("caught, it fails the transaction and keeps none of it", async () => {
+		const { failure, rows } = await run((db, _, body) => db.transaction(body), true)
+		expect(failure).toMatchObject({ _tag: "@maple-dev/effect-orm/DatabaseError", errorCode: 1020 })
+		expect(rows).toEqual(["changed"])
+	})
+
+	it('retry: "contention" runs the whole transaction again', async () => {
+		const { attempts, failure, rows } = await run((db, _, body) => db.transaction(body, { retry: "contention" }), false)
+		expect(failure).toBeUndefined()
+		expect(attempts).toBe(2)
+		expect(rows).toEqual(["mine", "before", "after"])
+	})
+})

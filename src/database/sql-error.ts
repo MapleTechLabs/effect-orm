@@ -116,14 +116,20 @@ export const mysqlErrnoOf = (cause: unknown): number | undefined => {
 	return undefined
 }
 
+// A deadlock (1213), and MariaDB's "record has changed since last read" (1020):
+// under `innodb_snapshot_isolation`, on by default since 11.6.2, a write to or lock on
+// a row another transaction changed after the snapshot.
+const LOST_TO_ANOTHER = new Set<number | undefined>([1213, 1020])
+
 /**
- * Whether MySQL or MariaDB chose the transaction as a deadlock's victim. The
- * number decides too: an application's own connection layer may label every
- * error `UnknownError`. A lock wait timeout (1205) is none: the server undoes
- * only the statement, unless it runs with `innodb_rollback_on_timeout`.
+ * Whether MySQL or MariaDB rolled back the whole transaction in favour of
+ * another one, so that it can run again. The number decides too: an
+ * application's own connection layer may label every error `UnknownError`. A
+ * lock wait timeout (1205) is none: the server undoes only the statement,
+ * unless it runs with `innodb_rollback_on_timeout`.
  */
-export const isDeadlock = (error: { readonly reason: string; readonly cause: unknown }): boolean =>
-	error.reason === "DeadlockError" || mysqlErrnoOf(error.cause) === 1213
+export const lostToAnother = (error: { readonly reason: string; readonly cause: unknown }): boolean =>
+	error.reason === "DeadlockError" || LOST_TO_ANOTHER.has(mysqlErrnoOf(error.cause))
 
 /**
  * A string field the server put on its error (`constraint`, `table`,
