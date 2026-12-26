@@ -97,8 +97,9 @@ child with `ada@x.io` goes under the parent `Ada@x.io`. This can take more state
 
 - Parent keys that a collation could call equal, such as `ada` and `Ada` or `jose` and `josé`, are
   read by separate statements. 500 such pairs take one statement more, not 500. Past eight such
-  statements, as with 500 different emoji, one reads all the keys and the database is asked which
-  key each row matched.
+  statements, as with 500 different emoji, one more reads the keys that are left, and the database
+  is asked which of them each row matched. Where the collation calls them all equal, as
+  `utf8mb4_general_ci` does with emoji, that takes a statement for each of those keys.
 - When a row's key is no parent's key, and differs from each in more than case, trailing spaces or a
   number's zeros, the database is asked which key it matched: two statements for each halving of
   the keys, so up to 18 for 500 keys.

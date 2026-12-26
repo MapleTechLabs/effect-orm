@@ -110,7 +110,10 @@ export const spellingOf = (value: unknown): string | undefined => {
 	const text = value.trimEnd().toLowerCase()
 	if (/^[+-]?\d+(\.\d+)?$/.test(text)) {
 		const whole = text.replace(/^\+/, "").replace(/^(-?)0+(?=\d)/, "$1")
-		return whole.includes(".") ? whole.replace(/\.?0+$/, "") : whole
+		if (!whole.includes(".")) return whole
+		let end = whole.length
+		while (whole[end - 1] === "0") end--
+		return whole.slice(0, whole[end - 1] === "." ? end - 1 : end)
 	}
 	const digits = text.length < 32 ? text : text.replace(/[{}-]/g, "")
 	return /^[0-9a-f]{32}$/.test(digits) ? digits : text
@@ -150,10 +153,12 @@ const coarse = (text: string): string =>
 /**
  * `keys` in lists in which the database should call no two equal, so that a row
  * found under one key of a list is not missing under another. One list, in the
- * same order, when no two keys are alike.
+ * same order, when no two keys are alike. Past `MAX_LISTS` of them the other
+ * keys are the `rest`, where some may be equal: there the database is asked.
  */
-const apart = (keys: ReadonlyArray<unknown>): ReadonlyArray<ReadonlyArray<unknown>> => {
-	if (!keys.some((key) => typeof key === "string")) return [keys]
+const apart = (keys: ReadonlyArray<unknown>): { readonly lists: ReadonlyArray<ReadonlyArray<unknown>>; readonly rest: ReadonlyArray<unknown> } => {
+	if (!keys.some((key) => typeof key === "string")) return { lists: [keys], rest: [] }
+	const rest: Array<unknown> = []
 	const spellings = keys.map(spellingOf)
 	const onlyAscii = !keys.some((key, i) => typeof key === "string" && spellings[i] === undefined)
 	const lists: Array<{ readonly keys: Array<unknown>; readonly taken: Set<string> }> = []
@@ -170,11 +175,12 @@ const apart = (keys: ReadonlyArray<unknown>): ReadonlyArray<ReadonlyArray<unknow
 						? [[spelling], [spelling]]
 						: [[`= ${spelling}`, `ascii ${like}`], [`= ${spelling}`, `other ${like}`]]
 		let list = lists.find(({ taken }) => !others.some((name) => taken.has(name)))
+		if (list === undefined && lists.length === MAX_LISTS) return void rest.push(key)
 		if (list === undefined) lists.push((list = { keys: [], taken: new Set() }))
 		list.keys.push(key)
 		for (const name of own) list.taken.add(name)
 	})
-	return lists.map((list) => list.keys)
+	return { lists: lists.map((list) => list.keys), rest }
 }
 
 /**
@@ -209,12 +215,14 @@ const matchKeys = <E, R>(
 			if (same === undefined) byLetters.set(lettersOf(key), [key])
 			else same.push(key)
 		}
+		// `1` and `１.0` are keys: the row `1.0` is spelled like the first, and equal to the second.
+		const likeOther = new Set(keys.flatMap((key) => (typeof key === "string" && spellingOf(key) === undefined ? [coarse(key)] : [])))
 		type Range = readonly [start: number, end: number]
 		const asked: Array<{ readonly value: unknown; ranges: ReadonlyArray<Range>; several: boolean }> = []
 		for (const value of foreign) {
 			const spelling = spellingOf(value)
 			const key = spelling === undefined ? undefined : bySpelling.get(spelling)
-			if (!askAll && key !== undefined && (byLetters.get(lettersOf(value)) ?? []).every((like) => like === key)) MutableHashMap.set(owners, value, [key])
+			if (!askAll && key !== undefined && !(likeOther.size > 0 && likeOther.has(coarse(String(value)))) && (byLetters.get(lettersOf(value)) ?? []).every((like) => like === key)) MutableHashMap.set(owners, value, [key])
 			else asked.push({ value, ranges: [[0, keys.length]], several: false })
 		}
 		const middle = ([start, end]: Range) => Math.ceil((start + end) / 2)
@@ -254,6 +262,7 @@ const matchKeys = <E, R>(
  * of them overflows the stack.
  */
 export const MAX_KEYS = 50_000
+/** Past this many lists, asking the database takes fewer statements. */
 const MAX_LISTS = 8
 
 /** A query over some keys, and the output column that holds the key. */
@@ -299,13 +308,11 @@ export const readKeyed = <Row>(
 			return found
 		})
 		const out: Array<readonly [Row, ReadonlyArray<unknown>]> = []
-		const lists = keys.length === 0 ? [] : apart(keys)
-		// Past this many lists, asking the database takes fewer statements.
-		const askAll = lists.length > MAX_LISTS
-		for (const list of askAll ? [keys] : lists)
+		const { lists, rest } = keys.length === 0 ? { lists: [], rest: [] } : apart(keys)
+		for (const list of rest.length === 0 ? lists : [...lists, rest])
 			for (const batch of yield* batched(list, rows)) {
 				const read = yield* run(batch, rows)
-				const ownersOf = yield* matchKeys(batch, read.map((row) => row[rows.key]), valuesOf, askAll)
+				const ownersOf = yield* matchKeys(batch, read.map((row) => row[rows.key]), valuesOf, list === rest)
 				for (const row of read) out.push([row as Row, ownersOf(row[rows.key])])
 			}
 		return out

@@ -9,6 +9,7 @@ import { Effect, Exit, Layer, Redacted } from "effect"
 import { describe, expect, it } from "vitest"
 import { pgliteLayer } from "../__fixtures__/pglite"
 import * as Db from "../database"
+import { spellingOf } from "../database/key-list"
 import * as MySQL from "../mysql"
 import * as PG from "../postgres"
 import * as SQLite from "../sqlite"
@@ -135,6 +136,7 @@ for (const [name, dialect, client, type, on] of targets) {
 						[["É", "é", "BOB", "bob"], ["bob"]],
 						[["Ada@x.io", "eve@x.io"], ["ada@x.io", "ADA@x.io"]],
 						[["ab", "c"], ["a\u00adb"]],
+						[["1", "１.0"], ["1.0"]],
 					] as const)
 						yield* compare(inOneTenant(keys), inOneTenant(rows))
 				}),
@@ -168,7 +170,7 @@ for (const [name, dialect, client, type, on] of targets) {
 		it.skipIf(/general|german2|swedish/.test(name))("reads 500 different emoji in few statements", async () => {
 			const emoji = Array.from({ length: 500 }, (_, i) => String.fromCodePoint(0x1f300 + i))
 			const statements = await run(Effect.andThen(create, compare(inOneTenant(emoji), inOneTenant(emoji))))
-			expect(statements).toBeLessThanOrEqual(3 + 2 * 2 * 9 + 4)
+			expect(statements).toBeLessThanOrEqual(3 + 2 * 2 * 9 + 16)
 		})
 
 		it("reads 500 pairs of keys in few statements", async () => {
@@ -181,6 +183,11 @@ for (const [name, dialect, client, type, on] of targets) {
 						plain: yield* count(numbers.map((i) => `k${i}`)),
 						letterCase: yield* count(numbers.flatMap((i) => [`k${i}`, `K${i}`])),
 						accent: yield* count(numbers.flatMap((i) => [`jose${i}`, `josé${i}`])),
+						// Nine spellings of one word do not fit the lists. The 300 other keys still do.
+						nine: yield* count([
+							...numbers.slice(0, 150).flatMap((i) => [`p${i}`, `P${i}`]),
+							...["cafe", "Cafe", "CAFE", "café", "Café", "CAFÉ", "cafè", "Cafè", "càfe"],
+						]),
 						odd: yield* compare(inOneTenant([...numbers.map((i) => `k${i}`), "ab"]), inOneTenant(["a\u00adb"])),
 					}
 				}),
@@ -190,6 +197,7 @@ for (const [name, dialect, client, type, on] of targets) {
 			expect(counts.letterCase).toBe(5)
 			// Two halves for each halving of 500 keys, for two lists of keys, for the relation and its count.
 			expect(counts.accent).toBeLessThanOrEqual(5 + 2 * 2 * 2 * 9)
+			expect(counts.nine).toBeLessThan(60)
 			expect(counts.odd).toBeLessThanOrEqual(3 + 2 * 2 * 9)
 		})
 	})
@@ -205,4 +213,11 @@ it("a uuid written in capitals finds its row on Postgres", async () => {
 		return yield* Effect.forEach([...ids, ids[0]!.toLowerCase()], (id) => byId(id), { concurrency: "unbounded" })
 	}).pipe(Effect.provide(Db.layerSqlClient({ dialect: PG.postgresDialect }).pipe(Layer.provideMerge(pgliteLayer()))), (effect) => Effect.runPromise(effect as unknown as Effect.Effect<ReadonlyArray<{ name: string }>>))
 	expect(found.map((row) => row.name)).toEqual(["0", "1", "0"])
+})
+
+it("reads the spelling of a very long number in linear time", () => {
+	const number = `1.${"0".repeat(300_000)}1`
+	expect(spellingOf(number)).toBe(number)
+	expect(spellingOf("001.500")).toBe("1.5")
+	expect(spellingOf("10.0")).toBe("10")
 })
