@@ -48,6 +48,22 @@ describe("Postgres column changes", () => {
 		}
 	})
 
+	it.each([
+		["char varying(5)", "character varying(5)"],
+		["nchar varying(5)", "character varying(5)"],
+		["national char varying(5)", "character varying(5)"],
+		["national character varying(5)", "character varying(5)"],
+		["nchar(5)", "character(5)"],
+		["national char(5)", "character(5)"],
+		["national character(5)", "character(5)"],
+	])("knows %s as the type Postgres calls %s, and refuses to cut text down to it", async (spelling, reported) => {
+		const names = (type: string) => PG.table("names", { columns: { name: PG.custom(type, PG.text.schema) } })
+		const format = "SELECT format_type(atttypid, atttypmod) AS type FROM pg_attribute WHERE attrelid = 'names'::regclass AND attnum = 1"
+		expect(S.canonicalPgType(spelling)).toBe(reported)
+		expect(await migrate([names("text")], [names(spelling)], "INSERT INTO names VALUES ('Maria')", format)).toEqual([{ type: reported }])
+		await expect(migrate([names("text")], [names(spelling)], "INSERT INTO names VALUES ('Alexandria')", format)).rejects.toThrow(/value too long/)
+	})
+
 	it("turns text into an enum or jsonb when the default is written the same", async () => {
 		const jobs = (typed: boolean) =>
 			PG.table("jobs", {
