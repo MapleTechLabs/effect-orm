@@ -117,8 +117,8 @@ export const mysqlErrnoOf = (cause: unknown): number | undefined => {
 }
 
 // A deadlock (1213), and MariaDB's "record has changed since last read" (1020):
-// under `innodb_snapshot_isolation`, on by default since 11.6.2, a write to a row
-// another transaction changed after the snapshot.
+// under `innodb_snapshot_isolation`, on by default since 11.6.2, a write to or lock on
+// a row another transaction changed after the snapshot.
 const LOST_TO_ANOTHER = new Set<number | undefined>([1213, 1020])
 
 /**
