@@ -102,7 +102,8 @@ child with `ada@x.io` goes under the parent `Ada@x.io`. This can take more state
   `utf8mb4_general_ci` does with emoji, that takes a statement for each of those keys.
 - When a row's key is no parent's key, and differs from each in more than case, trailing spaces or a
   number's zeros, the database is asked which key it matched: two statements for each halving of
-  the keys, so up to 18 for 500 keys.
+  the keys, so up to 18 for each statement that read 500 keys. It is also asked when a parent key
+  with characters other than ASCII looks like the row's, as `josé` does for `JOSE`.
 
 The related table's column decides how keys are compared, so give both key columns the same
 collation. With a case-sensitive `Ada` and `ada` on one side and a case-insensitive column on the
