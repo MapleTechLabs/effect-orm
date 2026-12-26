@@ -586,6 +586,8 @@ export const authors = (org: string, ids: ReadonlyArray<number>) =>
   each row can go back to the lookup that asked for it. That is a type error if it does not.
 - **Not found.** `findById` fails with `NoSuchElementError` for a key with no row; with more
   than one row, the first one wins. `findAllBy` gives an empty array.
+- **Equality** is the database's: under a case-insensitive collation (MySQL's default), `ADA@x.io`
+  finds `ada@x.io`. That can take [more statements](./relations.md#one-statement-per-level).
 - **Params.** Call the lookup directly when the query has no `param.*` markers. Otherwise
   give them first with `.with(params)`, which checks them as `run` does.
 - **What shares a batch.** Lookups through the same `findById` that run at the same time, on

@@ -13,13 +13,13 @@
 
 import { Cause, Context, Effect, Exit, MutableHashMap, Request, RequestResolver } from "effect"
 import type { NonEmptyArray } from "effect/Array"
-import { compileCH, type CompiledQueryDecodeError } from "../ch/compile"
+import type { CompiledQueryDecodeError } from "../ch/compile"
 import { QueryBuilderError } from "../ch/errors"
 import type { ParamsSatisfied } from "../ch/expr"
 import type { CHQuery, NeedsSelect } from "../ch/query"
 import type { ColumnDefs } from "../ch/types"
 import { clientOf, Database, TransactionOpen } from "./database"
-import { chunks, keyBatches, keyIn } from "./key-list"
+import { keyIn, readKeyed } from "./key-list"
 import type { DatabaseError } from "./errors"
 
 /** The errors of one batched lookup, besides `NoSuchElementError` for `findById`. */
@@ -123,33 +123,17 @@ const resolverFor = (query: CHQuery<any, any, any, any, any>, key: string) => {
 				const values = Array.from(MutableHashMap.keys(wanted))
 				const db = yield* Database
 				const params = entries[0].request.params as Record<string, unknown>
-				// A dialect with a bound-parameter limit (D1: 100) would refuse one
-				// statement for a large batch, so the keys go in chunks that leave
-				// room for the params the query binds itself, or on D1 as JSON, up to
-				// 1,000 in one value (`keyIn`). Chunks run in turn, on
-				// the batch's own connection or transaction. Each key is in one
-				// chunk, so its rows keep the query's ORDER BY.
-				const style = db.dialect.params
-				let size = values.length
-				if (style._tag === "bind" && style.maxParameters !== undefined) {
-					const base = yield* compileCH(query as never, params as never, { dialect: db.dialect })
-					// One key binds one value; with no room left the first chunk
-					// fails to compile with the limit's own error.
-					size = Math.max(1, style.maxParameters - base.parameters.length)
-				}
-				const rows: Array<Record<string, unknown>> = []
-				const queryFor = (batch: ReadonlyArray<unknown>) => query.where(($: any) => [keyIn($[key], batch)])
-				const compile = (batch: ReadonlyArray<unknown>) => compileCH(queryFor(batch) as never, params as never, { dialect: db.dialect })
-				const batches = (yield* keyBatches(db.dialect, values, size, compile)) ?? chunks(values, size)
-				for (const batch of batches) {
-					const sent = yield* db.run(queryFor(batch) as never, params as never)
-					for (const row of sent as ReadonlyArray<Record<string, unknown>>) rows.push(row)
-				}
+				// Several statements when the keys do not fit one (`readKeyed`). They run
+				// in turn, on the batch's own connection or transaction. Each key is in
+				// one of them, so its rows keep the query's ORDER BY.
+				const keyed = { queryFor: (batch: ReadonlyArray<unknown>) => query.where(($: any) => [keyIn($[key], batch)]), key }
 				const byKey = MutableHashMap.empty<unknown, Array<Record<string, unknown>>>()
-				for (const row of rows) {
-					const group = MutableHashMap.get(byKey, row[key])
-					if (group._tag === "Some") group.value.push(row)
-					else MutableHashMap.set(byKey, row[key], [row])
+				for (const [row, owners] of yield* readKeyed<Record<string, unknown>>(db, values, keyed, keyed, params)) {
+					for (const owner of owners) {
+						const group = MutableHashMap.get(byKey, owner)
+						if (group._tag === "Some") group.value.push(row)
+						else MutableHashMap.set(byKey, owner, [row])
+					}
 				}
 				for (const entry of entries) {
 					const group = MutableHashMap.get(byKey, entry.request.key)

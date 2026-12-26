@@ -89,7 +89,27 @@ Each level of `with` is one ordinary builder query: every column of the target t
 `WHERE <to> IN (<the from values of the level above>)`, plus the level's own `where` and
 `orderBy`. The loader groups the rows by key and puts them under their parents. A level with no
 keys sends no statement. A tree with three levels sends three statements, whatever the number of
-rows, except for very long key lists and [some levels with several tenants](#tenant-scope-on-every-level).
+rows, except for very long key lists, [some levels with several tenants](#tenant-scope-on-every-level)
+and the keys described next.
+
+Keys match as the database compares them: under a case-insensitive collation (MySQL's default) a
+child with `ada@x.io` goes under the parent `Ada@x.io`. This can take more statements:
+
+- Parent keys that a collation could call equal, such as `ada` and `Ada` or `jose` and `josé`, are
+  read by separate statements. 500 such pairs take one statement more, not 500. Past eight such
+  statements, as with 500 different emoji, one more reads the keys that are left, and the database
+  is asked which of them each row matched. Where the collation calls them all equal, as
+  `utf8mb4_general_ci` does with emoji, that takes a statement for each of those keys.
+- When a row's key is no parent's key, and differs from each in more than case, trailing spaces or a
+  number's zeros, the database is asked which key it matched: two statements for each halving of
+  the keys, so up to 18 for each statement that read 500 keys. It is also asked when a parent key
+  with characters other than ASCII looks like the row's, as `josé` does for `JOSE`.
+
+The related table's column decides how keys are compared, so give both key columns the same
+collation. With a case-sensitive `Ada` and `ada` on one side and a case-insensitive column on the
+other, each parent gets the rows of both, where a join would keep them apart.
+
+Number keys, and text keys that are equal to the rows' and unlike each other, take one statement as before.
 
 The relations of one level, `_count` included, load at the same time, up to 5 at once, so five
 relations wait about as long as one. Each takes a connection from the pool while it runs. All the
@@ -130,8 +150,8 @@ such a relation follow the tenants of the rows it finds: with rows of several te
 refused as any other level is, so declare them or the whole `findMany` too.
 
 A level with parents of several tenants is still one statement. Two exceptions send one statement
-per tenant concerned: tenants that differ only in case or in trailing spaces, or that hold other
-characters than ASCII, because the database's collation decides whether they are equal. On D1, which
+per tenant concerned: tenants that differ only in case, in trailing spaces or in a number's zeros, or
+that hold other characters than ASCII, because the database's collation decides whether they are equal. On D1, which
 binds 100 values, a level also takes one statement per 50 tenants, fewer when its own `where` binds
 values.
 
@@ -149,7 +169,8 @@ if the relation's `to` column is the target's tenant column and the level has on
 one-value `IN` scopes it already. With `crossTenant: true`, every level is declared
 cross-tenant and runs.
 
-_(Backed by `src/database/relations.test.ts` and `src/mysql/relations-tenants.test.ts`.)_
+_(Backed by `src/database/relations.test.ts`, `src/mysql/relations-tenants.test.ts` and
+`src/mysql/key-matching.test.ts`.)_
 
 ## Filter by relations
 
